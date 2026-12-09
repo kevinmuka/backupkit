@@ -42,7 +42,7 @@ def _parent(destination: Path, root: Path) -> None:
         cursor.mkdir(exist_ok=True)
 
 
-def _extract_zip_tree(source: Path, destination: Path, root: str) -> None:
+def _extract_zip_tree(source: Path, destination: Path, root: str, *, allow_symlinks: bool = True) -> None:
     destination.mkdir()
     count = 0
     directory_modes = []
@@ -62,6 +62,8 @@ def _extract_zip_tree(source: Path, destination: Path, root: str) -> None:
             _parent(target, destination)
             mode = member.external_attr >> 16
             kind = stat.S_IFMT(mode)
+            if kind == stat.S_IFLNK and not allow_symlinks:
+                raise BackupError(f"Archive contains a symbolic link: {member.filename}")
             if member.is_dir():
                 if target.is_symlink():
                     raise BackupError(f"Archive tries to write through a symbolic link: {member.filename}")
@@ -154,10 +156,10 @@ def archives(app: str, config: AppConfig) -> list[dict[str, str]]:
     ]
 
 
-def _replace_tree(target: Path, staged: Path, token: str) -> Path | None:
-    old = target.with_name(f"{target.name}.before-localbackup-{token}") if target.exists() else None
+def _replace_tree(target: Path, staged: Path, token: str, *, previous_path: Path | None = None) -> Path | None:
+    old = (previous_path or target.with_name(f"{target.name}.before-localbackup-{token}")) if target.exists() else None
     if old is not None:
-        if old.exists():
+        if old.exists() or old.is_symlink():
             raise BackupError(f"Previous restore copy already exists: {old}")
         os.replace(target, old)
     try:

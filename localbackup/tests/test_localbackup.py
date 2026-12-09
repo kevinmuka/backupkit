@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
 import importlib
+import json
 import os
 import plistlib
 import sqlite3
@@ -18,7 +19,7 @@ from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
 
 from lib.localbackup import apps, archive, config, restore, scheduler
-from lib.localbackup.apps import alfred, bartender
+from lib.localbackup.apps import alfred, bartender, firefox
 from lib.localbackup.common import BackupError
 from lib.localbackup.cli import _backup_args, completion_spec, main, parser
 
@@ -214,7 +215,7 @@ APP = App(
         with redirect_stdout(output):
             status = main(["list", "--json"])
         self.assertEqual(status, 0)
-        self.assertEqual(output.getvalue().strip(), '{"apps": ["alfred", "bartender"]}')
+        self.assertEqual(output.getvalue().strip(), '{"apps": ["alfred", "bartender", "firefox"]}')
 
     def test_stop_requires_an_explicit_app_or_all(self):
         with (
@@ -232,7 +233,95 @@ APP = App(
             stop.reset_mock()
 
             self.assertEqual(main(["stop", "all"]), 0)
-            self.assertEqual([call.args[0] for call in stop.call_args_list], ["alfred", "bartender"])
+            self.assertEqual([call.args[0] for call in stop.call_args_list], ["alfred", "bartender", "firefox"])
+
+    def test_firefox_backup_and_restore_preserve_profiles_and_registration(self):
+        with tempfile.TemporaryDirectory(prefix="localbackup-firefox-test-") as directory:
+            home = Path(directory)
+            source = home / firefox.FIREFOX
+            config_path = home / "config.toml"
+            config_path.write_text(f'[storage]\nroot_dir = "{home / "archives"}"\n')
+            files = {
+                "profiles.ini": (
+                    "[Profile0]\nName=Personal\nIsRelative=1\nPath=Profiles/a.default-release\n"
+                    "[Profile1]\nName=Work\nIsRelative=1\nPath=Profiles/b.default\n"
+                ),
+                "installs.ini": "[test]\nDefault=Profiles/a.default-release\n",
+                "Profiles/a.default-release/cookies.sqlite": "synthetic cookies",
+                "Profiles/a.default-release/places.sqlite": "synthetic bookmarks",
+                "Profiles/a.default-release/extensions/example.xpi": "synthetic extension",
+                "Profiles/b.default/prefs.js": "synthetic preferences",
+                "Profile Groups/profile-group.sqlite": "synthetic group registry",
+                "Crash Reports/test": "excluded crash",
+                "Pending Pings/test": "excluded telemetry",
+            }
+            for name, value in files.items():
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(value)
+            (source / "Profiles/a.default-release/.parentlock").symlink_to("stale-lock")
+
+            def invoke(*args):
+                output = StringIO()
+                with redirect_stdout(output):
+                    code = main(["--config", str(config_path), *args, "--json"])
+                return code, output.getvalue()
+
+            with patch.object(Path, "home", return_value=home), patch.object(firefox.subprocess, "run") as process:
+                code, failure = invoke("now", "firefox")
+                self.assertEqual(code, 1)
+                self.assertIn("Set firefox.profiles", failure)
+                process.assert_not_called()
+                base_config = config_path.read_text() + "\n[firefox]\n"
+                config_path.write_text(base_config + 'profiles = "all"\n')
+                process.return_value = subprocess.CompletedProcess([], 0)
+                code, failure = invoke("now", "firefox")
+                self.assertEqual(code, 1)
+                self.assertIn("Quit Firefox", failure)
+                self.assertFalse((home / "archives").exists())
+
+                process.return_value = subprocess.CompletedProcess([], 1)
+                code, result = invoke("now", "firefox")
+                self.assertEqual(code, 0, result)
+                backup = Path(json.loads(result)["results"][0]["archives"][0]["path"])
+                self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+                with ZipFile(backup) as archive:
+                    members = set(archive.namelist())
+                    self.assertIn(f"{firefox.ROOT}/README.txt", members)
+                    for name in files:
+                        expected = f"{firefox.ROOT}/Firefox/{name}"
+                        self.assertEqual(expected in members, not name.startswith(("Crash Reports/", "Pending Pings/")), name)
+                    self.assertFalse(any(name.endswith("/.parentlock") for name in members))
+
+                changed = source / "Profiles/b.default/prefs.js"
+                changed.write_text("changed after backup")
+                code, preview = invoke("restore", "firefox", "--archive", backup.name)
+                self.assertEqual(code, 0, preview)
+                self.assertEqual(changed.read_text(), "changed after backup")
+                code, applied = invoke("restore", "firefox", "--archive", backup.name, "--apply")
+                self.assertEqual(code, 0, applied)
+                self.assertEqual(changed.read_text(), files["Profiles/b.default/prefs.js"])
+                old = Path(json.loads(applied)["previous_copy"])
+                self.assertEqual((old / "Profiles/b.default/prefs.js").read_text(), "changed after backup")
+
+                config_path.write_text(base_config + 'profiles = ["Work"]\n')
+                code, result = invoke("now", "firefox")
+                self.assertEqual(code, 0, result)
+                selected = Path(json.loads(result)["results"][0]["archives"][0]["path"])
+                with ZipFile(selected) as archive:
+                    members = set(archive.namelist())
+                    self.assertIn(f"{firefox.ROOT}/Firefox/Profiles/b.default/prefs.js", members)
+                    self.assertFalse(any("a.default-release" in name or "Profile Groups" in name for name in members))
+                changed.write_text("changed again")
+                unaffected = source / "Profiles/a.default-release/places.sqlite"
+                unaffected.write_text("updated bookmarks")
+                code, applied = invoke("restore", "firefox", "--archive", selected.name, "--apply")
+                self.assertEqual(code, 0, applied)
+                self.assertEqual(changed.read_text(), files["Profiles/b.default/prefs.js"])
+                self.assertEqual(unaffected.read_text(), "updated bookmarks")
+                self.assertEqual((source / "profiles.ini").read_text(), files["profiles.ini"])
+                old_profile = Path(json.loads(applied)["previous_copies"][0])
+                self.assertEqual((old_profile / "prefs.js").read_text(), "changed again")
 
     def test_restore_resolves_each_relative_archive_from_its_configured_folder(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-restore-paths-") as temporary:

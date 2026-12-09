@@ -7,8 +7,8 @@ optional user LaunchAgents. It does not contact a cloud service. Run
 The launcher is `~/.config/scripts/localbackup` when the dotfiles are installed.
 The implementation lives in `lib/localbackup/`. Application modules are under
 `lib/localbackup/apps/`; shared archive validation, configuration, restore,
-scheduling, and CLI modules stay at the package root. The initial applications
-are `alfred` and `bartender`. The command discovers application modules by
+scheduling, and CLI modules stay at the package root. The built-in applications
+are `alfred`, `bartender`, and `firefox`. The command discovers application modules by
 filename instead of maintaining an app-name list in the shared code.
 
 ## Requirements and installation
@@ -155,6 +155,53 @@ part of this archive. Restoring may require the same Bartender version and new
 permission grants. The built-in module currently checks for the app bundle at
 `/Applications/Bartender 7.app` and reads its group-container database; it has
 no CLI override for a different app-bundle location.
+
+## Firefox
+
+On macOS, Firefox normally keeps profile data in
+`~/Library/Application Support/Firefox/Profiles/`. Open `about:profiles` and
+look at **Root Directory** to find a particular profile. See
+[Mozilla's profile guide](https://support.mozilla.org/en-US/kb/profiles-where-firefox-stores-user-data).
+
+Set the profiles you want in `~/.config/localbackup/config.toml`. Use the names
+shown in `about:profiles`:
+
+```toml
+[firefox]
+profiles = ["Personal", "Work"]
+```
+
+Set `profiles = "all"` explicitly to back up the whole Firefox data directory,
+including profile registration and group data. With no selection, the backup
+command asks you to configure one. Quit Firefox completely before running
+`localbackup now firefox`. Cookies and site storage, extensions and their
+settings, bookmarks, history, session data, and locally saved logins are stored
+in the profiles. Disk cache under `~/Library/Caches/Firefox`, crash reports,
+telemetry queues, and profile locks are excluded. The module refuses a backup
+if Firefox registers a profile outside its standard data directory.
+
+The default destination is `~/.backups/apps/customization/firefox/`. List saved
+archives with `localbackup archives firefox`, or press Tab after `--archive`.
+Use an existing filename from that list:
+
+```sh
+localbackup restore firefox --archive "Firefox Profile YYYY.MM.DD at HH.MM.SS.zip"
+```
+
+The preview validates the ZIP without replacing the profiles. To apply, quit
+Firefox and repeat with `--apply`. A full archive replaces the Firefox data
+directory and keeps the previous one beside it. A selected-profile archive
+replaces only the existing profiles with matching names and saves their
+previous contents next to the Firefox data directory. On a new Mac, create
+profiles with those names first. Retention is counted separately for full
+backups and each profile selection. Scheduled runs report an error if Firefox
+is open. The default schedule is Monday at 03:30 and requires an explicit
+`localbackup start firefox`.
+
+The ZIP is readable locally by its owner and is not encrypted at rest. It can
+contain active sessions and saved logins. Before transferring it with
+`macbackup`, add the Firefox archive directory to that tool's
+`private-paths.txt`. Verify classification again if you change the destination.
 
 ## Configuration and automatic backups
 
