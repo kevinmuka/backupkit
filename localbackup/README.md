@@ -362,7 +362,9 @@ example, backup and restore callables, and archive source definitions. Optional
 parser and Zsh completion. `config_keys` and `parse_config` let the same module
 validate its own extra TOML fields; common storage, retention, and schedule
 fields are handled centrally. An app can declare conflicting LaunchAgent
-labels for schedule preflight and status.
+labels for schedule preflight and status. An app can also declare extra
+`Command` entries. The CLI exposes them as `localbackup COMMAND APP [FLAGS]`
+and Zsh suggests only the apps and flags that registered that command.
 
 The module's backup callable decides which app files and settings to include,
 creates and validates its archive, and returns archive paths. Its restore
@@ -423,10 +425,10 @@ and schedule fields, while each module validates its own extra keys.
 interactive activity and progress display. A module can optionally use
 `progress.phase("Description")` for an expensive stage. The CLI provides the
 app name and an overall activity bar even when the module reports no phases.
-`common.py` and `archive.py` provide shared locking, archive, SQLite, and ZIP
-checks. `restore.py` contains shared extraction helpers and the existing Alfred
-and Bartender restore implementations; new modules can implement their own
-restore without adding another branch to the CLI or configuration parser.
+`common.py` and `archive.py` provide shared locking, archive, process, SQLite,
+and ZIP checks. `restore.py` provides archive lookup, extraction, and directory
+replacement. Each app owns its backup and restore logic. The shared modules
+use the declared app contract without importing individual app modules.
 `integrations/alfred_workflow_bridge.py` converts CLI JSON to Alfred Script
 Filter results and notifications, and preserves its own workflow folder across
 an Alfred-initiated restore. The workflow installer keeps the installed Alfred

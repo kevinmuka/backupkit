@@ -20,6 +20,20 @@ class BackupError(Exception):
     """A local backup could not be completed or verified."""
 
 
+def process_running(*names: str, ignore_case: bool = False) -> bool:
+    """Check exact macOS process names supplied by a caller."""
+    for name in names:
+        result = subprocess.run(
+            ["/usr/bin/pgrep", "-ix" if ignore_case else "-x", name],
+            capture_output=True, text=True,
+        )
+        if result.returncode == 0:
+            return True
+        if result.returncode != 1:
+            raise BackupError(f"Could not check whether {name} is running: {result.stderr.strip()}")
+    return False
+
+
 @contextmanager
 def app_lock(app: str):
     """Prevent a scheduled run, a manual run, and a restore from overlapping."""

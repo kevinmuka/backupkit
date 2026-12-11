@@ -105,6 +105,10 @@ def report(command: str, output: dict, *, apply: bool = False) -> None:
         field("Config", output["config"])
     elif command == "restore" and output.get("ok"):
         restore(output, apply)
+    elif output.get("ok") and "result" in output:
+        print(f"{style(kind_name(command), 'info')}  {style(output['app'], 'info')}")
+        for key, value in output["result"].items():
+            field(kind_name(key), value)
     for entry in output.get("results", []):
         name = style(entry["app"], "info")
         if command in ("now", "run", "start"):

@@ -196,6 +196,9 @@ module owns source selection, archive validation, restore safety, and any
 app-specific configuration. `archive_sources` gives `localbackup archives`
 the kind, directory, filename prefix, and extension to list. It also lets the
 configuration parser detect archive-directory collisions between apps.
+Keep app-specific paths, process names, archive layout and restore policy in
+the app module. Use shared primitives such as `process_running`,
+`validate_archive_path`, `extract_zip_tree` and `replace_tree` where they fit.
 
 This example restores ordinary settings files with Python's ZIP extraction.
 It does not preserve executable bits or other macOS metadata. If the app needs
@@ -297,6 +300,48 @@ the old name is still discoverable. An installed LaunchAgent survives removal
 of the Python module and would otherwise keep attempting a command that no
 longer exists. Preserve or deliberately migrate its archives and TOML section;
 the configuration parser rejects unknown app sections after removal.
+
+### Extra commands
+
+Put additional operations in `APP.commands`. Import `Command` from `._api`
+and use the same `Option` descriptors as backup and restore.
+
+```python
+from ._api import Command
+
+
+def inspect_archive(settings, args):
+    if args.archive is None:
+        raise BackupError("Select --archive")
+    validate_zip(args.archive, ROOT)
+    with ZipFile(args.archive) as archive:
+        return {"archive": str(args.archive), "entries": len(archive.infolist())}
+
+
+# In APP:
+commands=(
+    Command(
+        "inspect-archive", "Inspect an ExampleApp archive", inspect_archive,
+        options=(Option("--archive", "Settings ZIP", "archive"),),
+    ),
+),
+```
+
+Invoke it with `localbackup inspect-archive exampleapp --archive "ExampleApp Settings.zip"`.
+The command, supported apps, and flags are discovered by the CLI and Zsh.
+Choose lowercase words separated by hyphens. Core verb names and core flags
+(`--help`, `--version`, `--config`, `--json`, `--keep`, `--output-dir`,
+`--apply`) are reserved. Each app may declare a verb once. Several apps can
+declare the same verb with their own callbacks and flags.
+
+The CLI supplies the app's settings, resolves archive options as it does for
+`restore`, and holds the app lock during dispatch. The callback returns a
+JSON serializable dictionary with string keys. The CLI prints its fields in
+the terminal and wraps them in `{"ok": true, "app": "exampleapp", "result": {...}}`
+with `--json`. Raise `BackupError` on an expected failure. A command that
+changes user data should require an explicit opt-in flag and validate its
+inputs before writing. Completion reads only the command declaration and
+never runs its callback.
 
 ## 3. Configure and exercise it
 

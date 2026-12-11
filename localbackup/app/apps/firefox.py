@@ -10,13 +10,13 @@ import json
 import os
 from pathlib import Path
 import stat
-import subprocess
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from .. import progress
 from ..archive import validate_zip
-from ..common import BackupError, archive_path, prune, restricted_directory
+from ..common import BackupError, archive_path, process_running, prune, restricted_directory
+from ..restore import extract_zip_tree, replace_tree, validate_archive_path
 from ._api import App, Option
 
 
@@ -45,13 +45,8 @@ Check the restored profiles in about:profiles. Some sites may require sign-in.
 
 
 def _require_closed() -> None:
-    result = subprocess.run(
-        ["/usr/bin/pgrep", "-ix", "firefox"], capture_output=True, text=True,
-    )
-    if result.returncode == 0:
+    if process_running("firefox", ignore_case=True):
         raise BackupError("Quit Firefox completely before backing up or restoring its profiles")
-    if result.returncode != 1:
-        raise BackupError("Could not check whether Firefox is running")
 
 
 def _profiles(root: Path) -> dict[str, Path]:
@@ -159,11 +154,9 @@ def backup(settings, args):
 
 
 def restore(_settings, args):
-    from ..restore import _archive, _extract_zip_tree, _replace_tree
-
     if args.archive is None:
         raise BackupError("Select --archive for Firefox")
-    source = _archive(args.archive, ".zip")
+    source = validate_archive_path(args.archive, ".zip")
     target = Path.home() / FIREFOX
     if target.is_symlink() or (target.exists() and not target.is_dir()):
         raise BackupError(f"Unsafe Firefox restore destination: {target}")
@@ -175,7 +168,7 @@ def restore(_settings, args):
         prefix=".localbackup-firefox-", dir=target.parent if args.apply else None,
     ) as temporary:
         extracted = Path(temporary) / "extract"
-        _extract_zip_tree(source, extracted, ROOT, allow_symlinks=False)
+        extract_zip_tree(source, extracted, ROOT, allow_symlinks=False)
         staged = extracted / "Firefox"
         archived = _profiles(staged)
         if (extracted / SELECTED).is_file():
@@ -184,15 +177,13 @@ def restore(_settings, args):
             _require_closed()
             progress.phase("Replacing Firefox profiles and keeping previous settings")
             staged.chmod(0o700)
-            previous = _replace_tree(target, staged, datetime.now().strftime("%Y%m%d-%H%M%S"))
+            previous = replace_tree(target, staged, datetime.now().strftime("%Y%m%d-%H%M%S"))
             if previous is not None:
                 plan["previous_copy"] = str(previous)
     return plan
 
 
 def _restore_selection(source: Path, target: Path, archived: dict[str, Path], apply: bool, plan: dict) -> dict:
-    from ..restore import _replace_tree
-
     installed = _profiles(target)
     missing = archived.keys() - installed.keys()
     if missing:
@@ -213,7 +204,7 @@ def _restore_selection(source: Path, target: Path, archived: dict[str, Path], ap
         for index, (name, staged) in enumerate(archived.items(), 1):
             live = installed[name]
             staged.chmod(0o700)
-            previous = _replace_tree(live, staged, stamp, previous_path=previous_root / f"{index}-{live.name}")
+            previous = replace_tree(live, staged, stamp, previous_path=previous_root / f"{index}-{live.name}")
             replaced.append((live, staged, previous))
     except BaseException:
         for live, staged, previous in reversed(replaced):

@@ -20,6 +20,7 @@ from zipfile import ZipFile, ZipInfo
 
 from lib.localbackup import apps, archive, config, restore, scheduler
 from lib.localbackup.apps import alfred, bartender, firefox
+from lib.localbackup.apps._api import Command, Option
 from lib.localbackup.common import BackupError
 from lib.localbackup.cli import _backup_args, completion_spec, main, parser
 
@@ -29,8 +30,7 @@ class LocalBackupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="localbackup-plugin-") as temporary:
             root = Path(temporary)
             module = root / "sampleapp.py"
-            module.write_text('''from pathlib import Path
-from ._api import App, Option
+            module.write_text('''from ._api import App, Command, Option
 
 def backup(settings, args):
     directory = args.output_dir or settings.output_dir
@@ -44,6 +44,9 @@ def restore(settings, args):
 
 def sources(settings):
     return (("settings", settings.output_dir, "Sample Backup", ".zip"),)
+
+def inspect_archive(settings, args):
+    return {"archive": str(args.bundle), "verbose": args.verbose}
 
 def parse_config(table):
     from ..config import path_setting
@@ -63,6 +66,10 @@ APP = App(
         Option("--verify-only", "Verify the archive", "bool"),
     ),
     config_keys=("profile",), parse_config=parse_config,
+    commands=(Command("inspect-archive", "Inspect a sample archive", inspect_archive, options=(
+        Option("--bundle", "Settings ZIP", "archive"),
+        Option("--verbose", "Show details", "bool"),
+    )),),
 )
 ''')
             apps.__path__.append(str(root))
@@ -76,6 +83,8 @@ APP = App(
                 self.assertIn("--bundle", completion_spec())
                 self.assertIn("--dry-run\tbool", completion_spec())
                 self.assertIn("--input-file\tfile", completion_spec())
+                self.assertIn("command\tinspect-archive\tsampleapp\tInspect a sample archive", completion_spec())
+                self.assertIn("option\tinspect-archive\tsampleapp\t--verbose\tbool", completion_spec())
                 output = StringIO()
                 with redirect_stdout(output):
                     self.assertEqual(main(["list", "--json"]), 0)
@@ -107,7 +116,7 @@ APP = App(
                 ):
                     self.assertEqual(main(["--config", str(config_path), "start", "sampleapp", "--json"]), 0)
                 settings = config.load(config_path)["sampleapp"]
-                self.assertEqual(len(restore.archives("sampleapp", settings)), 1)
+                self.assertEqual(len(restore.archives(apps.discover()["sampleapp"], settings)), 1)
                 self.assertEqual(scheduler.agent("sampleapp", settings, root / "launcher", config_path)["StartCalendarInterval"], {"Hour": 4, "Minute": 0, "Weekday": 1})
                 with (
                     redirect_stdout(StringIO()),
@@ -127,10 +136,31 @@ APP = App(
                     ]), 0)
                 self.assertIn('"app": "sampleapp"', output.getvalue())
                 self.assertIn(str(settings.output_dir / "Sample Backup.zip"), output.getvalue())
+                with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as wrong_app:
+                    parser().parse_args(["inspect-archive", "firefox", "--verbose"])
+                self.assertEqual(wrong_app.exception.code, 2)
+                output = StringIO()
+                with redirect_stdout(output), patch("lib.localbackup.cli.app_lock", return_value=nullcontext()) as lock:
+                    self.assertEqual(main([
+                        "--config", str(config_path), "inspect-archive", "sampleapp",
+                        "--bundle", "Sample Backup.zip", "--verbose", "--json",
+                    ]), 0)
+                    lock.assert_called_once_with("sampleapp")
+                self.assertEqual(json.loads(output.getvalue()), {
+                    "ok": True, "app": "sampleapp", "result": {
+                        "archive": str(settings.output_dir / "Sample Backup.zip"), "verbose": True,
+                    },
+                })
             finally:
                 apps.__path__.remove(str(root))
                 sys.modules.pop("lib.localbackup.apps.sampleapp", None)
                 importlib.invalidate_caches()
+
+    def test_module_cannot_claim_core_commands_or_flags(self):
+        with self.assertRaisesRegex(ValueError, "reserved application command"):
+            Command("restore", "Conflicting command", lambda settings, args: {})
+        with self.assertRaisesRegex(ValueError, "reserved by localbackup"):
+            Option("--json", "Conflicting flag", "bool")
 
     def test_alfred_archives_preserve_restore_layout_and_recent_sqlite_data(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-test-") as temporary:
@@ -267,7 +297,7 @@ APP = App(
                     code = main(["--config", str(config_path), *args, "--json"])
                 return code, output.getvalue()
 
-            with patch.object(Path, "home", return_value=home), patch.object(firefox.subprocess, "run") as process:
+            with patch.object(Path, "home", return_value=home), patch("lib.localbackup.common.subprocess.run") as process:
                 code, failure = invoke("now", "firefox")
                 self.assertEqual(code, 1)
                 self.assertIn("Set firefox.profiles", failure)
@@ -440,11 +470,11 @@ APP = App(
                 link.external_attr = (stat.S_IFLNK | 0o777) << 16
                 archive.writestr(link, "/opt/homebrew/bin/python3")
             settings = config.load()["alfred"]
-            with patch("lib.localbackup.restore._app_running", return_value=False):
-                preview = restore.restore_alfred(settings, preferences=archive_path, workflow_data=None, apply=False, home=home)
+            with patch.object(alfred, "process_running", return_value=False):
+                preview = alfred.restore_alfred(settings, preferences=archive_path, workflow_data=None, apply=False, home=home)
                 self.assertFalse(preview["apply"])
                 self.assertTrue((target / "old.txt").exists())
-                applied = restore.restore_alfred(settings, preferences=archive_path, workflow_data=None, apply=True, home=home)
+                applied = alfred.restore_alfred(settings, preferences=archive_path, workflow_data=None, apply=True, home=home)
             self.assertEqual((target / "new.txt").read_text(), "new")
             self.assertTrue((target / "python").is_symlink())
             self.assertEqual(Path(applied["previous_copies"][0]).joinpath("old.txt").read_text(), "old")
@@ -468,8 +498,8 @@ APP = App(
                 output_dir=home / "archives", keep=12,
                 schedule=config.Schedule("off", "03:00", "monday"),
             )
-            with patch("lib.localbackup.restore._app_running", return_value=False):
-                result = restore.restore_alfred(
+            with patch.object(alfred, "process_running", return_value=False):
+                result = alfred.restore_alfred(
                     settings, preferences=archive, workflow_data=None, apply=True, home=home,
                 )
             self.assertIn("echo original", script.read_text())
@@ -487,7 +517,7 @@ APP = App(
             with self.assertRaisesRegex(ValueError, "Unsafe archive path"):
                 archive.validate_zip(archive_path, alfred.PREFERENCES_ROOT)
             with self.assertRaises(BackupError):
-                restore.restore_alfred(
+                alfred.restore_alfred(
                     config.load()["alfred"], preferences=archive_path,
                     workflow_data=None, apply=False, home=home,
                 )
@@ -504,9 +534,9 @@ APP = App(
                 output_dir=archive_dir, keep=12,
                 schedule=config.Schedule("off", "03:00", "monday"),
             )
-            self.assertEqual(restore.archives("alfred", settings), [])
+            self.assertEqual(restore.archives(alfred.APP, settings), [])
             with self.assertRaisesRegex(BackupError, "regular .zip"):
-                restore.restore_alfred(
+                alfred.restore_alfred(
                     settings, preferences=old, workflow_data=None, apply=False, home=home,
                 )
 
@@ -526,7 +556,7 @@ APP = App(
             try:
                 with patch.dict(os.environ, {"TZ": "Europe/Rome"}):
                     time.tzset()
-                    listed = restore.archives("alfred", settings)
+                    listed = restore.archives(alfred.APP, settings)
                     self.assertEqual([item["path"] for item in listed], [str(newer), str(older)])
                     self.assertLess(listed[0]["modified"], listed[1]["modified"])
             finally:
@@ -569,10 +599,10 @@ APP = App(
                     return subprocess.CompletedProcess(argv, 0, stdout=old_preferences)
                 return subprocess.CompletedProcess(argv, 0)
             with (
-                patch("lib.localbackup.restore._app_running", return_value=False),
-                patch("lib.localbackup.restore.subprocess.run", side_effect=fake_defaults) as defaults,
+                patch.object(bartender, "process_running", return_value=False),
+                patch.object(bartender.subprocess, "run", side_effect=fake_defaults) as defaults,
             ):
-                result = restore.restore_bartender(settings, archive=archive_path, apply=True, home=home)
+                result = bartender.restore_bartender(settings, archive=archive_path, apply=True, home=home)
             with closing(sqlite3.connect(target)) as database:
                 self.assertEqual(database.execute("SELECT value FROM layout").fetchone()[0], "new")
             with closing(sqlite3.connect(Path(result["previous_copy"]) / "default.store")) as database:

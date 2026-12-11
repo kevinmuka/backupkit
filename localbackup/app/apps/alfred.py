@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 from zipfile import ZipFile
@@ -12,10 +13,11 @@ from zipfile import ZipFile
 from .. import progress
 from ..common import (
     BackupError, archive_path, check_zip, local_host_name, restricted_directory,
-    prune, sqlite_snapshot,
+    process_running, prune, sqlite_snapshot,
 )
-from ..config import default_output_dir
+from ..config import AppConfig, default_output_dir
 from ..archive import validate_zip
+from ..restore import extract_zip_tree, replace_tree, validate_archive_path
 from ._api import App, Option
 
 
@@ -183,9 +185,77 @@ def _run_backup(settings, args):
     )
 
 
-def _run_restore(settings, args):
-    from ..restore import restore_alfred
+def restore_alfred(
+    config: AppConfig, *, preferences: Path | None, workflow_data: Path | None, apply: bool,
+    home: Path | None = None,
+) -> dict[str, object]:
+    if preferences is None and workflow_data is None:
+        raise BackupError("Select --preferences and/or --workflow-data")
+    home = home or Path.home()
+    base = home / "Library/Application Support/Alfred"
+    targets = []
+    if preferences is not None:
+        source = validate_archive_path(preferences, ".zip")
+        target = config.options.get("preferences_source") or base / PREFERENCES_ROOT
+        targets.append(("preferences", source, target))
+    if workflow_data is not None:
+        source = validate_archive_path(workflow_data, ".zip")
+        targets.append(("workflow_data", source, base / "Workflow Data"))
+    for _, _, target in targets:
+        if target.is_symlink():
+            raise BackupError(f"Refusing to replace a symbolic link: {target}")
+        if target.exists() and not target.is_dir():
+            raise BackupError(f"Expected a settings directory: {target}")
+    plan = {"app": "alfred", "apply": apply, "targets": [
+        {"kind": kind, "archive": str(source), "destination": str(target)}
+        for kind, source, target in targets
+    ]}
+    if apply and process_running("Alfred", "Alfred Preferences"):
+        raise BackupError("Quit Alfred and Alfred Preferences before restoring")
+    staged = []
+    try:
+        for kind, source, target in targets:
+            if apply:
+                target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="localbackup-restore-") as temporary:
+                extracted = Path(temporary) / "extract"
+                if kind == "preferences":
+                    extract_zip_tree(source, extracted, PREFERENCES_ROOT)
+                    staged_source = extracted
+                else:
+                    extract_zip_tree(source, extracted, DATA_ROOT)
+                    staged_source = extracted / "Workflow Data"
+                    if not staged_source.is_dir():
+                        raise BackupError("Workflow Data archive is missing its data folder")
+                if apply:
+                    progress.phase("Staging restored settings")
+                    persistent = Path(tempfile.mkdtemp(prefix=f".{target.name}.localbackup-", dir=target.parent))
+                    shutil.rmtree(persistent)
+                    shutil.copytree(staged_source, persistent, symlinks=True)
+                    staged.append((target, persistent))
+        if apply:
+            progress.phase("Replacing settings and keeping previous copies")
+            token = datetime.now().strftime("%Y%m%d-%H%M%S")
+            replaced = []
+            try:
+                for target, staged_source in staged:
+                    old = replace_tree(target, staged_source, token)
+                    replaced.append((target, old))
+            except Exception:
+                for target, old in reversed(replaced):
+                    if target.exists():
+                        shutil.rmtree(target)
+                    if old is not None:
+                        os.replace(old, target)
+                raise
+            plan["previous_copies"] = [str(old) for _, old in replaced if old is not None]
+    finally:
+        for _, path in staged:
+            if path.exists():
+                shutil.rmtree(path)
+    return plan
 
+def _run_restore(settings, args):
     return restore_alfred(
         settings, preferences=args.preferences,
         workflow_data=args.workflow_data, apply=args.apply,

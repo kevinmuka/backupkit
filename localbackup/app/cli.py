@@ -10,6 +10,7 @@ import sys
 
 from . import __version__, config, progress, restore, scheduler, terminal
 from .apps import discover
+from .apps._api import CORE_COMMANDS, App, Command, Option
 from .common import BackupError, app_lock
 
 
@@ -64,6 +65,18 @@ def parser() -> argparse.ArgumentParser:
             option.add_to(app_command)
         app_command.add_argument("--apply", action="store_true", help="Replace current settings after validation")
         app_command.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+    extra: dict[str, list[tuple[str, Command]]] = {}
+    for app in apps.values():
+        for command in app.commands:
+            extra.setdefault(command.name, []).append((app.name, command))
+    for name, entries in sorted(extra.items()):
+        command = commands.add_parser(name, help=entries[0][1].help)
+        app_commands = command.add_subparsers(dest="app", required=True)
+        for app_name, extension in entries:
+            app_command = app_commands.add_parser(app_name, help=extension.help, description=extension.help)
+            for option in extension.options:
+                option.add_to(app_command)
+            app_command.add_argument("--json", action="store_true", help="Print machine-readable JSON")
     return result
 
 
@@ -76,11 +89,20 @@ def completion_spec() -> str:
     rows = []
     for name, app in discover().items():
         rows.append(f"app\t{name}")
-        for command, options in (("now", app.now_options), ("restore", app.restore_options)):
+        names_and_options = [("now", app.now_options), ("restore", app.restore_options)]
+        for command in app.commands:
+            description = _completion_description(command.help)
+            rows.append(f"command\t{command.name}\t{name}\t{description}")
+            names_and_options.append((command.name, command.options))
+        for command, options in names_and_options:
             for option in options:
-                description = option.help.replace("\t", " ").replace("\n", " ")
+                description = _completion_description(option.help)
                 rows.append(f"option\t{command}\t{name}\t{option.flag}\t{option.kind}\t{description}")
     return "\n".join(rows)
+
+
+def _completion_description(value: str) -> str:
+    return " ".join(value.split())
 
 
 def _config_path(path: Path) -> Path:
@@ -92,18 +114,35 @@ def _config_path(path: Path) -> Path:
 
 def _complete_archive(arguments: list[str]) -> int:
     # Private protocol for Zsh. This loads config but never executes an operation.
+    verb = "restore"
+    if arguments and arguments[0].startswith("--command="):
+        verb = arguments[0].removeprefix("--command=")
+        arguments = arguments[1:]
     if len(arguments) not in (2, 3):
         return 2
     app_name, flag, *alternate = arguments
     try:
         app = discover()[app_name]
-        option = next(opt for opt in app.restore_options if opt.flag == flag and opt.kind == "archive")
+        options = app.restore_options if verb == "restore" else _extension(app, verb).options
+        option = next(opt for opt in options if opt.flag == flag and opt.kind == "archive")
         path = _config_path(Path(alternate[0]) if alternate else config.default_path())
         directory, suffix = restore.archive_location(app, config.load(path)[app.name], option)
     except (BackupError, KeyError, StopIteration, OSError, RuntimeError):
         return 1
     sys.stdout.buffer.write(os.fsencode(directory) + b"\0" + os.fsencode(suffix) + b"\0")
     return 0
+
+
+def _extension(app: App, name: str) -> Command:
+    return next(command for command in app.commands if command.name == name)
+
+
+def _resolve_archives(
+    app: App, settings: config.AppConfig, args: argparse.Namespace, options: tuple[Option, ...],
+) -> None:
+    for option in options:
+        if option.kind == "archive" and (value := getattr(args, option.destination)) is not None:
+            setattr(args, option.destination, restore.archive_argument(app, settings, option, value))
 
 
 def _backup_args(args: argparse.Namespace, app: str) -> argparse.Namespace:
@@ -137,13 +176,21 @@ def _execute(args: argparse.Namespace) -> dict[str, object]:
     if args.command == "restore":
         app = apps[args.app]
         app_settings = settings[args.app]
-        for option in app.restore_options:
-            if option.kind == "archive" and (value := getattr(args, option.destination)) is not None:
-                setattr(args, option.destination, restore.archive_argument(app, app_settings, option, value))
+        _resolve_archives(app, app_settings, args, app.restore_options)
         label = "Restore" if args.apply else "Validate restore"
         with app_lock(args.app), progress.activity(f"{args.app} · {label}", enabled=interactive):
             result = app.restore(app_settings, args)
             return {"ok": True, **result}
+    if args.command not in CORE_COMMANDS:
+        app = apps[args.app]
+        command = _extension(app, args.command)
+        app_settings = settings[app.name]
+        _resolve_archives(app, app_settings, args, command.options)
+        with app_lock(app.name), progress.activity(f"{app.name} · {command.name}", enabled=interactive):
+            payload = command.run(app_settings, args)
+            if not isinstance(payload, dict):
+                raise BackupError(f"{command.name} {app.name} must return a result dictionary")
+            return {"ok": True, "app": app.name, "result": payload}
     launcher = Path.home() / ".config/scripts/localbackup"
     results: list[dict[str, object]] = []
     errors: list[dict[str, str]] = []
@@ -172,7 +219,7 @@ def _execute(args: argparse.Namespace) -> dict[str, object]:
                 elif args.command == "status":
                     entry = scheduler.status(app, settings[app], launcher, path)
                 else:
-                    entry = {"app": app, "archives": restore.archives(app, settings[app])}
+                    entry = {"app": app, "archives": restore.archives(apps[app], settings[app])}
             results.append(entry)
         except Exception as error:
             errors.append({"app": app, "message": str(error)})

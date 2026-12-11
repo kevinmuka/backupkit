@@ -1,7 +1,6 @@
 """Validate a ZIP archive before extracting one rooted settings tree.
 
-This module is also copied into Alfred's installed workflow, so it uses only
-Python syntax supported by the macOS system interpreter.
+The validator is also available as a standalone command.
 """
 
 import argparse
