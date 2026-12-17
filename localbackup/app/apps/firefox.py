@@ -16,7 +16,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from .. import progress
 from ..archive import validate_zip
 from ..common import BackupError, archive_path, process_running, prune, restricted_directory
-from ..restore import extract_zip_tree, replace_tree, validate_archive_path
+from ..restore import extract_zip_tree, replace_tree, replace_trees, validate_archive_path
 from ._api import App, Option
 
 
@@ -199,22 +199,18 @@ def _restore_selection(source: Path, target: Path, archived: dict[str, Path], ap
     progress.phase("Replacing selected Firefox profiles and keeping previous settings")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     previous_root = Path(tempfile.mkdtemp(prefix=f"Firefox.before-localbackup-{stamp}-", dir=target.parent))
-    replaced = []
     try:
+        staged_trees = []
         for index, (name, staged) in enumerate(archived.items(), 1):
             live = installed[name]
             staged.chmod(0o700)
-            previous = replace_tree(live, staged, stamp, previous_path=previous_root / f"{index}-{live.name}")
-            replaced.append((live, staged, previous))
+            staged_trees.append((live, staged, previous_root / f"{index}-{live.name}"))
+        previous = replace_trees(staged_trees, stamp)
     except BaseException:
-        for live, staged, previous in reversed(replaced):
-            os.replace(live, staged)
-            if previous is not None:
-                os.replace(previous, live)
         if not any(previous_root.iterdir()):
             previous_root.rmdir()
         raise
-    plan["previous_copies"] = [str(previous) for _, _, previous in replaced if previous is not None]
+    plan["previous_copies"] = [str(old) for old in previous if old is not None]
     return plan
 
 

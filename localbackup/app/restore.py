@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 import os
@@ -138,16 +139,41 @@ def archives(app: App, config: AppConfig) -> list[dict[str, str]]:
 
 def replace_tree(target: Path, staged: Path, token: str, *, previous_path: Path | None = None) -> Path | None:
     """Publish a staged directory while keeping a recoverable previous copy."""
-    old = None
-    if target.exists():
-        old = previous_path or target.with_name(f"{target.name}.before-localbackup-{token}")
-        if old.exists() or old.is_symlink():
-            raise BackupError(f"Previous restore copy already exists: {old}")
-        os.replace(target, old)
+    return replace_trees(((target, staged, previous_path),), token)[0]
+
+
+def replace_trees(
+    trees: Iterable[tuple[Path, Path, Path | None]], token: str,
+) -> list[Path | None]:
+    """Publish staged trees and undo attempted moves if any replacement fails."""
+    attempted: list[tuple[Path, Path, Path | None]] = []
     try:
-        os.replace(staged, target)
-    except Exception:
-        if old is not None:
-            os.replace(old, target)
+        for target, staged, previous_path in trees:
+            old = None
+            if target.exists():
+                old = previous_path or target.with_name(f"{target.name}.before-localbackup-{token}")
+                if old.exists() or old.is_symlink():
+                    raise BackupError(f"Previous restore copy already exists: {old}")
+            attempted.append((target, staged, old))
+            if old is not None:
+                os.replace(target, old)
+            os.replace(staged, target)
+        return [old for _, _, old in attempted]
+    except BaseException as error:
+        failures = []
+        for target, staged, old in reversed(attempted):
+            try:
+                # An interrupt can arrive after a rename has already taken effect.
+                if old is not None and not old.exists():
+                    continue
+                if not staged.exists() and target.exists():
+                    os.replace(target, staged)
+                if old is not None:
+                    os.replace(old, target)
+            except OSError as rollback_error:
+                previous = f" (previous copy: {old})" if old is not None else ""
+                failures.append(f"{target}{previous}: {rollback_error}")
+        if failures:
+            cause = str(error) or type(error).__name__
+            raise BackupError(f"Restore failed ({cause}). Rollback incomplete: {'; '.join(failures)}") from error
         raise
-    return old

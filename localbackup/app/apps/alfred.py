@@ -17,7 +17,7 @@ from ..common import (
 )
 from ..config import AppConfig, default_output_dir
 from ..archive import validate_zip
-from ..restore import extract_zip_tree, replace_tree, validate_archive_path
+from ..restore import extract_zip_tree, replace_trees, validate_archive_path
 from ._api import App, Option
 
 
@@ -230,25 +230,14 @@ def restore_alfred(
                 if apply:
                     progress.phase("Staging restored settings")
                     persistent = Path(tempfile.mkdtemp(prefix=f".{target.name}.localbackup-", dir=target.parent))
+                    staged.append((target, persistent))
                     shutil.rmtree(persistent)
                     shutil.copytree(staged_source, persistent, symlinks=True)
-                    staged.append((target, persistent))
         if apply:
             progress.phase("Replacing settings and keeping previous copies")
             token = datetime.now().strftime("%Y%m%d-%H%M%S")
-            replaced = []
-            try:
-                for target, staged_source in staged:
-                    old = replace_tree(target, staged_source, token)
-                    replaced.append((target, old))
-            except Exception:
-                for target, old in reversed(replaced):
-                    if target.exists():
-                        shutil.rmtree(target)
-                    if old is not None:
-                        os.replace(old, target)
-                raise
-            plan["previous_copies"] = [str(old) for _, old in replaced if old is not None]
+            previous = replace_trees(((target, source, None) for target, source in staged), token)
+            plan["previous_copies"] = [str(old) for old in previous if old is not None]
     finally:
         for _, path in staged:
             if path.exists():

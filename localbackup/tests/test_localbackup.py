@@ -353,6 +353,47 @@ APP = App(
                 old_profile = Path(json.loads(applied)["previous_copies"][0])
                 self.assertEqual((old_profile / "prefs.js").read_text(), "changed again")
 
+    def test_firefox_selected_restore_rolls_back_after_second_profile_is_published(self):
+        replace = os.replace
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            firefox_data = home / firefox.FIREFOX
+            names = ("Personal", "Work")
+            profile_registry = ""
+            for index, name in enumerate(names):
+                profile = firefox_data / "Profiles" / name
+                profile.mkdir(parents=True)
+                (profile / "settings").write_text(f"original {name}")
+                profile_registry += f"[Profile{index}]\nName={name}\nIsRelative=1\nPath=Profiles/{name}\n"
+            (firefox_data / "profiles.ini").write_text(profile_registry)
+            archive_path = home / "selected-profiles.zip"
+            with ZipFile(archive_path, "w") as archive:
+                archive.writestr(f"{firefox.ROOT}/{firefox.SELECTED}", "")
+                archive.writestr(f"{firefox.ROOT}/Firefox/profiles.ini", profile_registry)
+                for name in names:
+                    archive.writestr(f"{firefox.ROOT}/Firefox/Profiles/{name}/settings", f"backup {name}")
+
+            work = firefox_data / "Profiles/Work"
+
+            def interrupt_second_publish(source, destination):
+                replace(source, destination)
+                if destination == work and "extract" in source.parts:
+                    raise KeyboardInterrupt
+
+            output = StringIO()
+            with (
+                patch.object(Path, "home", return_value=home),
+                patch.object(firefox, "_require_closed"),
+                patch.object(restore.os, "replace", side_effect=interrupt_second_publish),
+                redirect_stdout(output),
+            ):
+                status = main(["restore", "firefox", "--archive", str(archive_path), "--apply", "--json"])
+            self.assertEqual(status, 130, output.getvalue())
+            self.assertEqual((firefox_data / "profiles.ini").read_text(), profile_registry)
+            for name in names:
+                self.assertEqual((firefox_data / "Profiles" / name / "settings").read_text(), f"original {name}")
+            self.assertEqual(list(firefox_data.parent.iterdir()), [firefox_data])
+
     def test_restore_resolves_each_relative_archive_from_its_configured_folder(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-restore-paths-") as temporary:
             root = Path(temporary)
@@ -478,6 +519,70 @@ APP = App(
             self.assertEqual((target / "new.txt").read_text(), "new")
             self.assertTrue((target / "python").is_symlink())
             self.assertEqual(Path(applied["previous_copies"][0]).joinpath("old.txt").read_text(), "old")
+
+    def test_interrupted_tree_replacement_recovers_original_after_either_move(self):
+        replace = os.replace
+        for interrupted_move in (1, 2):
+            with self.subTest(interrupted_move=interrupted_move), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                live, staged = root / "live", root / "staged"
+                live.mkdir()
+                staged.mkdir()
+                (live / "settings").write_text("original")
+                (staged / "settings").write_text("backup")
+                moves = 0
+
+                def interrupt_after_move(source, destination):
+                    nonlocal moves
+                    replace(source, destination)
+                    moves += 1
+                    if moves == interrupted_move:
+                        raise KeyboardInterrupt
+
+                with patch.object(restore.os, "replace", side_effect=interrupt_after_move):
+                    with self.assertRaises(KeyboardInterrupt):
+                        restore.replace_tree(live, staged, "test")
+                self.assertEqual((live / "settings").read_text(), "original")
+                self.assertEqual((staged / "settings").read_text(), "backup")
+                self.assertFalse((root / "live.before-localbackup-test").exists())
+
+    def test_alfred_restore_rolls_back_both_targets_if_second_publish_fails(self):
+        replace = os.replace
+        for failure, expected_code in ((OSError("publish failed"), 1), (KeyboardInterrupt(), 130)):
+            with self.subTest(failure=type(failure).__name__), tempfile.TemporaryDirectory() as temporary:
+                home = Path(temporary)
+                base = home / "Library/Application Support/Alfred"
+                preferences, workflow_data = base / alfred.PREFERENCES_ROOT, base / "Workflow Data"
+                for target in (preferences, workflow_data):
+                    target.mkdir(parents=True)
+                    (target / "settings").write_text(f"original {target.name}")
+                preferences_zip, data_zip = home / "preferences.zip", home / "data.zip"
+                with ZipFile(preferences_zip, "w") as archive:
+                    archive.writestr(f"{alfred.PREFERENCES_ROOT}/settings", "backup preferences")
+                with ZipFile(data_zip, "w") as archive:
+                    archive.writestr(f"{alfred.DATA_ROOT}/Workflow Data/settings", "backup workflow data")
+
+                def fail_second_publish(source, destination):
+                    if destination == workflow_data and source.name.startswith(".Workflow Data.localbackup-"):
+                        raise failure
+                    replace(source, destination)
+
+                output = StringIO()
+                with (
+                    patch.object(Path, "home", return_value=home),
+                    patch.object(alfred, "process_running", return_value=False),
+                    patch.object(restore.os, "replace", side_effect=fail_second_publish),
+                    redirect_stdout(output),
+                ):
+                    status = main([
+                        "restore", "alfred", "--preferences", str(preferences_zip),
+                        "--workflow-data", str(data_zip), "--apply", "--json",
+                    ])
+                self.assertEqual(status, expected_code, output.getvalue())
+                self.assertFalse(json.loads(output.getvalue())["ok"])
+                self.assertEqual(set(base.iterdir()), {preferences, workflow_data})
+                for target in (preferences, workflow_data):
+                    self.assertEqual((target / "settings").read_text(), f"original {target.name}")
 
     def test_alfred_zip_restore_preserves_executable_files(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-zip-") as temporary:
