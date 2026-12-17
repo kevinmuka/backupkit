@@ -4,59 +4,90 @@ The validator is also available as a standalone command.
 """
 
 import argparse
-from pathlib import PurePosixPath
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 import stat
-from zipfile import ZipFile, is_zipfile
+from zipfile import ZipFile, ZipInfo, is_zipfile
 
 
-def validate_zip(path, root):
-    """Reject damaged ZIPs, unexpected paths, and writes through links."""
-    if not is_zipfile(path):
-        raise ValueError("Not a ZIP archive")
-    members = []
-    links = set()
-    files = 0
-    seen = set()
-    with ZipFile(path) as archive:
-        if archive.testzip() is not None:
-            raise ValueError("ZIP integrity check failed")
-        for item in archive.infolist():
-            name = item.filename
-            path_parts = PurePosixPath(name)
-            if (
-                path_parts.is_absolute()
-                or ".." in path_parts.parts
-                or "\\" in name
-                or "\x00" in name
-            ):
-                raise ValueError("Unsafe archive path: " + name)
-            if path_parts.parts == ("._" + root,):
-                continue  # macOS metadata for the archive root
-            if not path_parts.parts or path_parts.parts[0] != root:
-                raise ValueError("Unexpected archive root: " + name)
-            parts = path_parts.parts
-            if len(parts) == 1:
-                if not item.is_dir():
-                    raise ValueError("Archive root is not a folder")
-                continue
-            if parts in seen:
-                raise ValueError("Duplicate archive entry: " + name)
-            seen.add(parts)
-            kind = stat.S_IFMT(item.external_attr >> 16)
-            if item.is_dir():
-                pass
-            elif kind == stat.S_IFLNK:
-                links.add(parts)
-            elif kind in (0, stat.S_IFREG):
-                files += 1
-            else:
-                raise ValueError("Unsupported ZIP entry: " + name)
-            members.append(parts)
+@dataclass(frozen=True)
+class ZipEntry:
+    info: ZipInfo
+    path: PurePosixPath
+    permissions: int
+    link_target: str | None = None
+
+
+def validated_entries(
+    archive: ZipFile, root: str, *, allow_symlinks: bool = True,
+    required_files: tuple[str, ...] = (),
+) -> list[ZipEntry]:
+    """Check ZIP integrity and return entries with paths relative to its root."""
+    if archive.testzip() is not None:
+        raise ValueError("ZIP integrity check failed")
+    entries: dict[PurePosixPath, ZipEntry] = {}
+    files = set()
+    for info in archive.infolist():
+        name = info.orig_filename
+        path = PurePosixPath(name)
+        if path.is_absolute() or ".." in path.parts or "\\" in name or "\x00" in name:
+            raise ValueError(f"Unsafe archive path: {name}")
+        if path.parts == ("._" + root,):
+            continue  # macOS metadata for the archive root
+        if not path.parts or path.parts[0] != root:
+            raise ValueError(f"Unexpected archive root: {name}")
+        if len(path.parts) == 1:
+            if not info.is_dir():
+                raise ValueError("Archive root is not a folder")
+            continue
+
+        relative = PurePosixPath(*path.parts[1:])
+        if relative in entries:
+            raise ValueError(f"Duplicate archive entry: {name}")
+        mode = info.external_attr >> 16
+        kind = stat.S_IFMT(mode)
+        link_target = None
+        if info.is_dir() and kind in (0, stat.S_IFDIR):
+            pass
+        elif not info.is_dir() and kind == stat.S_IFLNK:
+            if not allow_symlinks:
+                raise ValueError(f"Archive contains a symbolic link: {name}")
+            try:
+                link_target = archive.read(info).decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise ValueError(f"Invalid symbolic link target: {name}") from error
+            if not link_target or "\x00" in link_target:
+                raise ValueError(f"Invalid symbolic link target: {name}")
+        elif not info.is_dir() and kind in (0, stat.S_IFREG):
+            files.add(relative.as_posix())
+        else:
+            raise ValueError(f"Unsupported ZIP entry: {name}")
+        entries[relative] = ZipEntry(info, relative, mode & 0o777, link_target)
+
     if not files:
         raise ValueError("ZIP contains no files")
-    for parts in members:
-        if any(parts[:length] in links for length in range(1, len(parts))):
-            raise ValueError("Archive writes through a symbolic link")
+    for entry in entries.values():
+        for parent in entry.path.parents:
+            ancestor = entries.get(parent)
+            if ancestor is not None and not ancestor.info.is_dir():
+                kind = "symbolic link" if ancestor.link_target is not None else "non-directory entry"
+                raise ValueError(f"Archive writes through a {kind}: {ancestor.info.filename}")
+
+    missing = [name for name in required_files if name not in files]
+    if missing:
+        raise ValueError(f"ZIP is missing required entries: {', '.join(missing)}")
+    return list(entries.values())
+
+
+def validate_zip(
+    path: str | Path, root: str, *, allow_symlinks: bool = True,
+    required_files: tuple[str, ...] = (),
+) -> None:
+    """Validate an archive without extracting it."""
+    if not is_zipfile(path):
+        raise ValueError("Not a ZIP archive")
+    with ZipFile(path) as archive:
+        validated_entries(archive, root, allow_symlinks=allow_symlinks, required_files=required_files)
 
 
 def main():

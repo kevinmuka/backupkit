@@ -4,27 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import os
 import shutil
 import stat
 from zipfile import ZipFile
 
 from . import progress
+from .archive import validated_entries
 from .apps._api import App, Option
 from .common import BackupError
 from .config import AppConfig
-
-
-def _safe_name(name: str, root: str) -> tuple[str, ...] | None:
-    path = PurePosixPath(name)
-    if path.is_absolute() or ".." in path.parts or "\\" in name or "\x00" in name:
-        raise BackupError(f"Archive contains an unsafe path: {name}")
-    if path.parts == ("._" + root,):
-        return None  # macOS metadata for the archive root
-    if not path.parts or path.parts[0] != root:
-        raise BackupError(f"Archive has an unexpected root: {name}")
-    return path.parts[1:]
 
 
 def _parent(destination: Path, root: Path) -> None:
@@ -38,52 +28,40 @@ def _parent(destination: Path, root: Path) -> None:
 
 
 def extract_zip_tree(source: Path, destination: Path, root: str, *, allow_symlinks: bool = True) -> None:
-    destination.mkdir()
-    count = 0
     directory_modes = []
     with ZipFile(source) as archive:
         progress.phase("Checking ZIP integrity")
-        if archive.testzip() is not None:
-            raise BackupError("ZIP integrity check failed")
-        members = archive.infolist()
-        extraction = progress.phase("Extracting ZIP entries", len(members))
-        for index, member in enumerate(members):
+        try:
+            entries = validated_entries(archive, root, allow_symlinks=allow_symlinks)
+        except ValueError as error:
+            raise BackupError(str(error)) from error
+        destination.mkdir()
+        extraction = progress.phase("Extracting ZIP entries", len(entries))
+        for index, entry in enumerate(entries):
             if extraction is not None:
                 extraction.completed = index
-            relative = _safe_name(member.filename, root)
-            if relative is None or not relative:
-                continue
-            target = destination.joinpath(*relative)
+            target = destination.joinpath(*entry.path.parts)
             _parent(target, destination)
-            mode = member.external_attr >> 16
-            kind = stat.S_IFMT(mode)
-            if kind == stat.S_IFLNK and not allow_symlinks:
-                raise BackupError(f"Archive contains a symbolic link: {member.filename}")
-            if member.is_dir():
+            if entry.info.is_dir():
                 if target.is_symlink():
-                    raise BackupError(f"Archive tries to write through a symbolic link: {member.filename}")
+                    raise BackupError(f"Archive tries to write through a symbolic link: {entry.info.filename}")
                 target.mkdir(exist_ok=True)
-                if mode & 0o777:
-                    directory_modes.append((target, mode & 0o777))
+                if entry.permissions:
+                    directory_modes.append((target, entry.permissions))
                 continue
             if target.exists() or target.is_symlink():
-                raise BackupError(f"Duplicate archive entry: {member.filename}")
-            if kind == stat.S_IFLNK:
-                target.symlink_to(archive.read(member).decode("utf-8"))
-            elif kind in (0, stat.S_IFREG):
-                with target.open("xb") as output, archive.open(member) as input_file:
-                    shutil.copyfileobj(input_file, output)
-                if mode & 0o777:
-                    target.chmod(mode & 0o777)
-                count += 1
+                raise BackupError(f"Archive entry conflicts with an existing path: {entry.info.filename}")
+            if entry.link_target is not None:
+                target.symlink_to(entry.link_target)
             else:
-                raise BackupError(f"Unsupported ZIP entry: {member.filename}")
+                with target.open("xb") as output, archive.open(entry.info) as input_file:
+                    shutil.copyfileobj(input_file, output)
+                if entry.permissions:
+                    target.chmod(entry.permissions)
         if extraction is not None:
-            extraction.completed = len(members)
+            extraction.completed = len(entries)
     for directory, mode in reversed(directory_modes):
         directory.chmod(mode)
-    if count == 0:
-        raise BackupError("ZIP contains no files")
 
 
 def validate_archive_path(path: Path, suffix: str) -> Path:

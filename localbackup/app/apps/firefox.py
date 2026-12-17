@@ -144,7 +144,7 @@ def backup(settings, args):
             else:
                 _write_selection(archive, source, selected)
         progress.phase("Verifying Firefox ZIP")
-        validate_zip(pending, ROOT)
+        validate_zip(pending, ROOT, allow_symlinks=False)
         _require_closed()
         os.replace(pending, output)
     finally:

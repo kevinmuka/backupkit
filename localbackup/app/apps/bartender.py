@@ -14,8 +14,9 @@ import tempfile
 from urllib.parse import quote
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from ..common import BackupError, archive_path, check_zip, process_running, prune, restricted_directory, sqlite_snapshot
 from .. import progress
+from ..archive import validate_zip, validated_entries
+from ..common import BackupError, archive_path, process_running, prune, restricted_directory, sqlite_snapshot
 from ..config import AppConfig, default_output_dir
 from ..restore import validate_archive_path
 from ._api import App, Option
@@ -25,6 +26,8 @@ DOMAIN = "com.surteesstudios.Bartender"
 GROUP_CONTAINER = "24J875RH8J.com.surteesstudios.Bartender"
 ARCHIVE_ROOT = "Bartender 7 Backup"
 ARCHIVE_PREFIX = "Bartender 7 Settings "
+PREFERENCES_MEMBER = f"Preferences/{DOMAIN}.plist"
+DATABASE_MEMBER = f"Group Containers/{GROUP_CONTAINER}/Library/Application Support/default.store"
 
 
 def _readme(created: datetime, version: str) -> str:
@@ -115,23 +118,12 @@ def backup(
                 pending = Path(pending_file.name)
                 with ZipFile(pending_file, "w", compression=ZIP_DEFLATED) as archive:
                     archive.writestr(f"{ARCHIVE_ROOT}/README.txt", _readme(created, version))
-                    archive.writestr(
-                        f"{ARCHIVE_ROOT}/Preferences/{DOMAIN}.plist", preferences_bytes
-                    )
-                    archive.write(
-                        snapshot,
-                        f"{ARCHIVE_ROOT}/Group Containers/{GROUP_CONTAINER}/"
-                        "Library/Application Support/default.store",
-                    )
+                    archive.writestr(f"{ARCHIVE_ROOT}/{PREFERENCES_MEMBER}", preferences_bytes)
+                    archive.write(snapshot, f"{ARCHIVE_ROOT}/{DATABASE_MEMBER}")
         progress.phase("Verifying settings ZIP")
-        check_zip(
-            pending,
-            (
-                f"{ARCHIVE_ROOT}/README.txt",
-                f"{ARCHIVE_ROOT}/Preferences/{DOMAIN}.plist",
-                f"{ARCHIVE_ROOT}/Group Containers/{GROUP_CONTAINER}/"
-                "Library/Application Support/default.store",
-            ),
+        validate_zip(
+            pending, ARCHIVE_ROOT, allow_symlinks=False,
+            required_files=("README.txt", PREFERENCES_MEMBER, DATABASE_MEMBER),
         )
         os.replace(pending, output)
         pending = None
@@ -162,16 +154,18 @@ def restore_bartender(
         raise BackupError("Quit Bartender and its Settings window before restoring")
     progress.phase("Checking settings ZIP")
     with ZipFile(source) as contents:
-        required = (
-            f"{ARCHIVE_ROOT}/Preferences/{DOMAIN}.plist",
-            f"{ARCHIVE_ROOT}/Group Containers/{GROUP_CONTAINER}/Library/Application Support/default.store",
-        )
-        if contents.testzip() is not None or any(name not in contents.namelist() for name in required):
-            raise BackupError("Bartender archive is incomplete or damaged")
-        preferences = contents.read(required[0])
+        try:
+            entries = validated_entries(
+                contents, ARCHIVE_ROOT, allow_symlinks=False,
+                required_files=(PREFERENCES_MEMBER, DATABASE_MEMBER),
+            )
+        except ValueError as error:
+            raise BackupError(str(error)) from error
+        members = {entry.path.as_posix(): entry.info for entry in entries}
+        preferences = contents.read(members[PREFERENCES_MEMBER])
         if not isinstance(plistlib.loads(preferences), dict):
             raise BackupError("Bartender preferences are invalid")
-        database_bytes = contents.read(required[1])
+        database_bytes = contents.read(members[DATABASE_MEMBER])
     with tempfile.TemporaryDirectory(prefix="localbackup-bartender-restore-") as temporary:
         staged = Path(temporary) / "default.store"
         staged.write_bytes(database_bytes)

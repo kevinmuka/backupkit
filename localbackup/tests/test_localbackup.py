@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+import warnings
 from zipfile import ZipFile, ZipInfo
 
 from app import apps, archive, config, restore, scheduler
@@ -650,13 +651,16 @@ APP = App(
                 for target in (preferences, workflow_data):
                     self.assertEqual((target / "settings").read_text(), f"original {target.name}")
 
-    def test_alfred_zip_restore_preserves_executable_files(self):
+    def test_alfred_zip_restore_preserves_executables_and_workflow_data(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-zip-") as temporary:
             home = Path(temporary)
             base = home / "Library/Application Support/Alfred"
             preferences = base / "Alfred.alfredpreferences"
             preferences.mkdir(parents=True)
-            (base / "Workflow Data").mkdir()
+            workflow_data = base / "Workflow Data"
+            workflow_data.mkdir()
+            data_file = workflow_data / "settings"
+            data_file.write_text("original workflow data")
             script = preferences / "run.sh"
             script.write_text("#!/bin/sh\necho original\n")
             script.chmod(0o755)
@@ -665,18 +669,23 @@ APP = App(
             self.assertEqual(archive.suffix, ".zip")
             script.write_text("changed")
             script.chmod(0o644)
+            data_file.write_text("changed workflow data")
             settings = config.AppConfig(
                 output_dir=home / "archives", keep=12,
                 schedule=config.Schedule("off", "03:00", "monday"),
             )
             with patch.object(alfred, "process_running", return_value=False):
                 result = alfred.restore_alfred(
-                    settings, preferences=archive, workflow_data=None, apply=True, home=home,
+                    settings, preferences=archive, workflow_data=Path(archives[1]["path"]), apply=True, home=home,
                 )
             self.assertIn("echo original", script.read_text())
             self.assertEqual(stat.S_IMODE(script.stat().st_mode), 0o755)
             self.assertEqual(
                 (Path(result["previous_copies"][0]) / "run.sh").read_text(), "changed",
+            )
+            self.assertEqual(data_file.read_text(), "original workflow data")
+            self.assertEqual(
+                (Path(result["previous_copies"][1]) / "settings").read_text(), "changed workflow data",
             )
 
     def test_restore_rejects_archive_traversal(self):
@@ -693,6 +702,46 @@ APP = App(
                     workflow_data=None, apply=False, home=home,
                 )
             self.assertFalse((home / "outside").exists())
+
+    def test_zip_validation_and_extraction_agree_on_invalid_entries(self):
+        link = ZipInfo("Settings/link")
+        link.create_system = 3
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        cases = (
+            ("Duplicate archive entry", [("Settings/folder/", ""), ("Settings/folder/", ""),
+                                         ("Settings/file", "data")], True),
+            ("non-directory", [("Settings/file/child", "data"), ("Settings/file", "parent")], True),
+            ("symbolic link", [("Settings/link/child", "data"), (link, "somewhere")], True),
+            ("symbolic link", [(link, "somewhere"), ("Settings/file", "data")], False),
+            ("Archive root is not a folder", [("Settings", "file"), ("Settings/file", "data")], True),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for index, (message, entries, allow_symlinks) in enumerate(cases):
+                with self.subTest(message=message, allow_symlinks=allow_symlinks):
+                    source, destination = root / f"archive-{index}.zip", root / f"extract-{index}"
+                    with ZipFile(source, "w") as bundle, warnings.catch_warnings():
+                        warnings.filterwarnings("ignore", message="Duplicate name:", category=UserWarning)
+                        for member, data in entries:
+                            bundle.writestr(member, data)
+                    with self.assertRaisesRegex(ValueError, message):
+                        archive.validate_zip(source, "Settings", allow_symlinks=allow_symlinks)
+                    with self.assertRaisesRegex(BackupError, message):
+                        restore.extract_zip_tree(source, destination, "Settings", allow_symlinks=allow_symlinks)
+                    self.assertFalse(destination.exists())
+
+    def test_zip_preserves_implicit_directories_and_ignores_root_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, destination = root / "settings.zip", root / "extracted"
+            with ZipFile(source, "w") as bundle:
+                bundle.writestr("._Settings", "macOS metadata")
+                bundle.writestr("Settings/folder/file", "settings")
+                bundle.writestr("Settings/folder/", "")
+            archive.validate_zip(source, "Settings")
+            restore.extract_zip_tree(source, destination, "Settings")
+            self.assertEqual((destination / "folder/file").read_text(), "settings")
+            self.assertEqual(list(destination.iterdir()), [destination / "folder"])
 
     def test_old_tgz_archives_are_not_listed_or_restored(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-archive-") as temporary:

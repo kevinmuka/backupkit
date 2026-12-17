@@ -12,11 +12,11 @@ from zipfile import ZipFile
 
 from .. import progress
 from ..common import (
-    BackupError, archive_path, check_zip, local_host_name, restricted_directory,
+    BackupError, archive_path, local_host_name, restricted_directory,
     process_running, prune, sqlite_snapshot,
 )
 from ..config import AppConfig, default_output_dir
-from ..archive import validate_zip
+from ..archive import validate_zip, validated_entries
 from ..restore import extract_zip_tree, replace_trees, validate_archive_path
 from ._api import App, Option
 
@@ -150,13 +150,13 @@ def backup(
                 check=True,
             )
         progress.phase("Verifying Workflow Data ZIP")
-        check_zip(
-            pending_data,
-            (f"{DATA_ROOT}/README.txt",),
-        )
         with ZipFile(pending_data) as archive:
-            if not any(name.startswith(f"{DATA_ROOT}/Workflow Data/") for name in archive.namelist()):
-                raise BackupError("Workflow Data ZIP is missing its data folder")
+            entries = validated_entries(archive, DATA_ROOT, required_files=("README.txt",))
+        if not any(
+            entry.path.parts[0] == "Workflow Data" and (entry.info.is_dir() or len(entry.path.parts) > 1)
+            for entry in entries
+        ):
+            raise BackupError("Workflow Data ZIP is missing its data folder")
 
         os.replace(pending_preferences, preferences_file)
         pending_preferences = None
@@ -225,8 +225,8 @@ def restore_alfred(
                 else:
                     extract_zip_tree(source, extracted, DATA_ROOT)
                     staged_source = extracted / "Workflow Data"
-                    if not staged_source.is_dir():
-                        raise BackupError("Workflow Data archive is missing its data folder")
+                    if staged_source.is_symlink() or not staged_source.is_dir():
+                        raise BackupError("Workflow Data archive must contain a real data folder")
                 if apply:
                     progress.phase("Staging restored settings")
                     persistent = Path(tempfile.mkdtemp(prefix=f".{target.name}.localbackup-", dir=target.parent))

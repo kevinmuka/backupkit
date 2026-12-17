@@ -36,14 +36,12 @@ automatically; helper modules should start with `_`.
 from datetime import datetime
 import os
 from pathlib import Path
-import shutil
-import stat
-import subprocess
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from ..archive import validate_zip
-from ..common import BackupError, archive_path, prune, restricted_directory
+from ..common import BackupError, archive_path, process_running, prune, restricted_directory
+from ..restore import extract_zip_tree, replace_tree, validate_archive_path
 from ._api import App, Option
 
 
@@ -85,7 +83,7 @@ def backup(settings, args):
             archive.write(source, ROOT + "/Settings/")
             for path in entries:
                 archive.write(path, ROOT + "/Settings/" + path.relative_to(source).as_posix())
-        validate_zip(pending, ROOT)
+        validate_zip(pending, ROOT, allow_symlinks=False)
         os.replace(pending, output)
     finally:
         pending.unlink(missing_ok=True)
@@ -96,10 +94,7 @@ def backup(settings, args):
 def restore(settings, args):
     if args.archive is None:
         raise BackupError("Select --archive for ExampleApp")
-    source = args.archive.expanduser()
-    if source.is_symlink() or not source.is_file() or source.suffix != ".zip":
-        raise BackupError(f"Expected a regular ZIP archive: {source}")
-    validate_zip(source, ROOT)
+    source = validate_archive_path(args.archive, ".zip")
     target = _source(settings)
     if target.is_symlink() or (target.exists() and not target.is_dir()):
         raise BackupError(f"Unsafe ExampleApp destination: {target}")
@@ -108,46 +103,24 @@ def restore(settings, args):
         "archive": str(source), "destination": str(target),
     }
     if args.apply:
-        running = subprocess.run(
-            ["/usr/bin/pgrep", "-x", "ExampleApp"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-        )
-        if running.returncode == 0:
+        if process_running("ExampleApp"):
             raise BackupError("Quit ExampleApp before restoring")
-        if running.returncode != 1:
-            raise BackupError(f"Could not check ExampleApp process: {running.stderr.strip()}")
         target.parent.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(
         prefix="localbackup-exampleapp-",
         dir=target.parent if args.apply else None,
     ) as temporary:
-        with ZipFile(source) as archive:
-            if any(stat.S_IFMT(item.external_attr >> 16) == stat.S_IFLNK
-                   for item in archive.infolist()):
-                raise BackupError("ExampleApp archive contains a symbolic link")
-            archive.extractall(temporary)
-        staged = Path(temporary) / ROOT / "Settings"
+        extracted = Path(temporary) / "extract"
+        extract_zip_tree(source, extracted, ROOT, allow_symlinks=False)
+        staged = extracted / "Settings"
         if not staged.is_dir() or not any(path.is_file() for path in staged.rglob("*")):
             raise BackupError("ExampleApp archive is missing its settings")
         if not args.apply:
             return plan
 
-        previous = target.with_name(
-            f"{target.name}.before-localbackup-{datetime.now():%Y%m%d-%H%M%S}"
-        )
-        if previous.exists():
-            raise BackupError(f"Previous restore copy already exists: {previous}")
-        had_target = target.exists()
-        if had_target:
-            os.replace(target, previous)
-        try:
-            os.replace(staged, target)
-        except Exception:
-            if had_target:
-                os.replace(previous, target)
-            raise
-        if had_target:
+        previous = replace_tree(target, staged, datetime.now().strftime("%Y%m%d-%H%M%S"))
+        if previous is not None:
             plan["previous_copy"] = str(previous)
         return plan
 
@@ -200,11 +173,10 @@ Keep app-specific paths, process names, archive layout and restore policy in
 the app module. Use shared primitives such as `process_running`,
 `validate_archive_path`, `extract_zip_tree` and `replace_tree` where they fit.
 
-This example restores ordinary settings files with Python's ZIP extraction.
-It does not preserve executable bits or other macOS metadata. If the app needs
-those, use a format and extraction method that preserve them and test the
-round trip; Alfred's module demonstrates a `ditto`-based archive. The example
-also rejects links and special files rather than silently following them.
+`validate_zip` and `extract_zip_tree` check the same ZIP structure. Use the same
+`allow_symlinks` setting at backup and restore, and check app-specific contents
+separately. Extraction preserves Unix permission bits stored in the entries.
+If the app needs other macOS metadata, verify it in an actual round trip.
 
 ### Custom flags and TOML settings
 
@@ -313,7 +285,7 @@ from ._api import Command
 def inspect_archive(settings, args):
     if args.archive is None:
         raise BackupError("Select --archive")
-    validate_zip(args.archive, ROOT)
+    validate_zip(args.archive, ROOT, allow_symlinks=False)
     with ZipFile(args.archive) as archive:
         return {"archive": str(args.archive), "entries": len(archive.infolist())}
 
@@ -387,7 +359,6 @@ under `tests/` and run it with the command above:
 ```python
 from argparse import Namespace
 from pathlib import Path
-from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -416,10 +387,7 @@ class ExampleAppTests(TestCase):
                 self.assertFalse(preview["apply"])
                 self.assertEqual((source / "settings.json").read_text(), '{"theme":"new"}')
                 args.apply = True
-                with patch.object(
-                    exampleapp.subprocess, "run",
-                    return_value=CompletedProcess([], 1, "", ""),
-                ):
+                with patch.object(exampleapp, "process_running", return_value=False):
                     result = exampleapp.restore(settings, args)
                 self.assertEqual((source / "settings.json").read_text(), '{"theme":"old"}')
                 self.assertEqual(

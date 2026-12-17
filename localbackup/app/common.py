@@ -13,7 +13,6 @@ import sqlite3
 import subprocess
 import time
 from urllib.parse import quote
-from zipfile import ZipFile
 
 
 class BackupError(Exception):
@@ -105,13 +104,3 @@ def sqlite_snapshot(source: Path, destination: Path) -> None:
             original.backup(snapshot, pages=128, progress=check_deadline, sleep=0.1)
             if snapshot.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise BackupError(f"SQLite snapshot failed validation: {source}")
-
-
-def check_zip(path: Path, required: tuple[str, ...]) -> None:
-    with ZipFile(path) as archive:
-        names = set(archive.namelist())
-        if archive.testzip() is not None:
-            raise BackupError(f"ZIP integrity check failed: {path}")
-        missing = [name for name in required if name not in names]
-        if missing:
-            raise BackupError(f"ZIP is missing required entries: {', '.join(missing)}")
