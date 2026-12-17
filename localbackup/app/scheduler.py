@@ -53,6 +53,28 @@ def agent(app: str, config: AppConfig, launcher: Path, config_path: Path, python
     }
 
 
+def _matches_agent(actual: object, expected: dict[str, object] | None, launcher: Path) -> bool:
+    if expected is None or not isinstance(actual, dict):
+        return False
+    if actual == expected:
+        return True
+    arguments = actual.get("ProgramArguments")
+    if not isinstance(arguments, list) or len(arguments) < 2 or not isinstance(arguments[1], str):
+        return False
+    recorded_launcher = Path(arguments[1])
+    if not recorded_launcher.is_absolute():
+        return False
+    # Only the launcher may differ. Compare the interpreter, TOML path and schedule exactly.
+    with_current_launcher = [arguments[0], str(launcher), *arguments[2:]]
+    if {**actual, "ProgramArguments": with_current_launcher} != expected:
+        return False
+    try:
+        resolved = launcher.resolve(strict=True)
+        return resolved.is_file() and recorded_launcher.resolve(strict=True) == resolved
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def preflight(app: str, config: AppConfig, launcher: Path, config_path: Path) -> None:
     from .apps import discover
 
@@ -82,7 +104,7 @@ def start(app: str, config: AppConfig, launcher: Path, config_path: Path) -> dic
     was_loaded = _loaded(label(app))
     if was_loaded and old_bytes is None:
         raise BackupError(f"Loaded LaunchAgent has no plist to recover: {path}. Run stop before starting it again.")
-    if previous == expected and was_loaded:
+    if was_loaded and _matches_agent(previous, expected, launcher):
         return status(app, config, launcher, config_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     restricted_directory(Path.home() / "Library/Logs/localbackup")
@@ -163,7 +185,7 @@ def status(app: str, config: AppConfig, launcher: Path, config_path: Path) -> di
         "configured": config.schedule.frequency,
         "time": config.schedule.time,
         "weekday": config.schedule.weekday if config.schedule.frequency == "weekly" else None,
-        "matches_config": actual == expected if actual is not None else False,
+        "matches_config": _matches_agent(actual, expected, launcher),
     }
     result.update({key: _loaded(name) for key, name in discover()[app].conflicting_agents.items()})
     return result

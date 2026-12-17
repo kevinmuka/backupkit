@@ -606,6 +606,46 @@ APP = App(
                 self.assertEqual(path.read_bytes(), previous)
                 self.assertEqual(list(path.parent.iterdir()), [path])
 
+    def test_schedule_matches_equivalent_launcher_links_only(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(Path, "home", return_value=Path(temporary)):
+            home = Path(temporary)
+            app = "alfred"
+            launcher = home / "localbackup"
+            launcher.touch()
+            terminal = home / ".local/bin/localbackup"
+            bridge = home / ".config/scripts/localbackup"
+            for entry_point in (terminal, bridge):
+                entry_point.parent.mkdir(parents=True)
+                entry_point.symlink_to(launcher)
+            path = scheduler.plist_path(app, home)
+            path.parent.mkdir(parents=True)
+            config_path = home / "config.toml"
+            settings = config.AppConfig(home / "archives", 12, config.Schedule("weekly", "03:00", "monday"))
+            plist = plistlib.dumps(scheduler.agent(app, settings, terminal, config_path))
+            path.write_bytes(plist)
+            with (
+                patch.object(scheduler, "_loaded", side_effect=lambda name: name == scheduler.label(app)),
+                patch.object(scheduler, "_launchctl") as launchctl,
+            ):
+                self.assertTrue(scheduler.status(app, settings, bridge, config_path)["matches_config"])
+                self.assertTrue(scheduler.start(app, settings, bridge, config_path)["matches_config"])
+                launchctl.assert_not_called()
+                self.assertEqual(path.read_bytes(), plist)
+
+                self.assertFalse(scheduler.status(app, settings, bridge, home / "other.toml")["matches_config"])
+                changed = config.AppConfig(home / "archives", 12, config.Schedule("daily", "03:00", "monday"))
+                self.assertFalse(scheduler.status(app, changed, bridge, config_path)["matches_config"])
+                path.write_bytes(plistlib.dumps(scheduler.agent(app, settings, terminal, config_path, "/other/python3")))
+                self.assertFalse(scheduler.status(app, settings, bridge, config_path)["matches_config"])
+
+                path.write_bytes(plist)
+                terminal.unlink()
+                self.assertFalse(scheduler.status(app, settings, bridge, config_path)["matches_config"])
+                other_launcher = home / "other-localbackup"
+                other_launcher.touch()
+                terminal.symlink_to(other_launcher)
+                self.assertFalse(scheduler.status(app, settings, bridge, config_path)["matches_config"])
+
     def test_alfred_restore_previews_then_preserves_old_settings(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-restore-") as temporary:
             home = Path(temporary)

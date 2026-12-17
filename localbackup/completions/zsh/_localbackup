@@ -2,7 +2,7 @@
 
 # Read app metadata locally. Only archive value completion loads configuration.
 local curcontext="$curcontext" context state state_descr line
-local -A opt_args custom_commands
+local -A opt_args custom_commands custom_command_apps
 local -a command_choices app_names app_specs fields
 local completion_launcher="${LOCALBACKUP_COMPLETION_LAUNCHER:-}"
 if [[ ! -x "$completion_launcher" ]]; then
@@ -40,6 +40,7 @@ for record in "${app_specs[@]}"; do
   case "$fields[1]" in
     app) app_names+=("$fields[2]") ;;
     command)
+      custom_command_apps[${fields[2]}/${fields[3]}]=1
       if [[ -z "${custom_commands[${fields[2]}]}" ]]; then
         command_choices+=("$fields[2]:${fields[4]//:/\\:}")
         custom_commands[${fields[2]}]=1
@@ -137,44 +138,49 @@ case "$state" in
   arguments)
     local completion_config="${(Q)opt_args[--config]}"
     local verb="$line[1]" selected_app="$line[2]"
+    local json_option='--json[JSON output]'
     local -a module_options
-    module_options=('(- *)'{-h,--help}'[show help]' '--json[JSON output]')
+    module_options=('(- *)'{-h,--help}'[show help]')
     case "$verb" in
       list|init)
-        _arguments '(- *)'{-h,--help}'[show help]' '--json[JSON output]'
+        _arguments "${module_options[@]}" "$json_option"
         ;;
-      now|run)
-        module_options+=('--keep=[versions to retain]:count:')
-        if (( ${app_names[(Ie)$selected_app]} )); then
-          module_options+=('--output-dir=[archive directory for this run]:absolute folder:_localbackup_absolute_path -/')
+      now|run|start)
+        if [[ "$selected_app" == all ]] || (( ${app_names[(Ie)$selected_app]} )); then
+          module_options+=("$json_option")
+          if [[ "$verb" != start ]]; then
+            module_options+=('--keep=[versions to retain]:count:')
+            if [[ "$selected_app" != all ]]; then
+              module_options+=('--output-dir=[archive directory for this run]:absolute folder:_localbackup_absolute_path -/')
+              _localbackup_module_options now
+            fi
+          fi
         fi
-        _localbackup_module_options now
         _arguments \
           "${module_options[@]}" \
           '1:application:_localbackup_apps_or_all'
         ;;
-      start|stop)
-        _arguments \
-          '(- *)'{-h,--help}'[show help]' \
-          '--json[JSON output]' \
-          '1:application:_localbackup_apps_or_all'
+      stop)
+        _arguments "${module_options[@]}" "$json_option" '1:application:_localbackup_apps_or_all'
         ;;
       status|archives)
-        _arguments \
-          '(- *)'{-h,--help}'[show help]' \
-          '--json[JSON output]' \
-          '1::application:_localbackup_apps_or_all'
+        _arguments "${module_options[@]}" "$json_option" '1::application:_localbackup_apps_or_all'
         ;;
       restore)
-        module_options+=('--apply[replace current settings after validation]')
-        _localbackup_module_options restore
+        if (( ${app_names[(Ie)$selected_app]} )); then
+          module_options+=("$json_option" '--apply[replace current settings after validation]')
+          _localbackup_module_options restore
+        fi
         _arguments \
           "${module_options[@]}" \
           '1:application:_localbackup_apps'
         ;;
       *)
         [[ -n "${custom_commands[$verb]}" ]] || return 1
-        _localbackup_module_options "$verb"
+        if [[ -n "${custom_command_apps[$verb/$selected_app]}" ]]; then
+          module_options+=("$json_option")
+          _localbackup_module_options "$verb"
+        fi
         _arguments "${module_options[@]}" '1:application:_localbackup_command_apps'
         ;;
     esac
