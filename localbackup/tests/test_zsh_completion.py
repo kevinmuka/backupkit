@@ -135,6 +135,16 @@ print -r -- '__READY__'
                         result = read_until(fd, rb"__START__(.*?)__END__").rstrip().replace("\\ ", " ")
                         self.assertEqual(result, f"localbackup {expected}")
             finally:
-                os.kill(pid, signal.SIGHUP)
-                os.waitpid(pid, 0)
+                # Close the terminal before waiting for Zsh to leave its completion widget.
                 os.close(fd)
+                try:
+                    os.kill(pid, signal.SIGHUP)
+                except ProcessLookupError:
+                    pass
+                deadline = time.monotonic() + 2
+                while os.waitpid(pid, os.WNOHANG)[0] == 0:
+                    if time.monotonic() >= deadline:
+                        os.kill(pid, signal.SIGKILL)
+                        os.waitpid(pid, 0)
+                        break
+                    time.sleep(0.01)

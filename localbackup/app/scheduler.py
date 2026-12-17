@@ -77,6 +77,25 @@ def _matches_agent(actual: object, expected: dict[str, object] | None, launcher:
         return False
 
 
+def _read_plist(path: Path) -> tuple[bytes | None, dict[str, object] | None]:
+    """Read an installed plist and keep its original bytes for rollback."""
+    try:
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            raise BackupError(f"LaunchAgent path must not be a symbolic link: {path}")
+        if not stat.S_ISREG(mode):
+            raise BackupError(f"LaunchAgent must be a regular file: {path}")
+        contents = path.read_bytes()
+        plist = plistlib.loads(contents)
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError, TypeError, ExpatError) as error:
+        raise BackupError(f"Could not read existing LaunchAgent: {error}") from error
+    if not isinstance(plist, dict):
+        raise BackupError(f"LaunchAgent plist must contain a dictionary: {path}")
+    return contents, plist
+
+
 def preflight(
     app: str, config: AppConfig, launcher: Path, config_path: Path,
 ) -> tuple[dict[str, object], bytes | None, dict[str, object] | None, bool]:
@@ -90,25 +109,9 @@ def preflight(
         raise BackupError(f"localbackup launcher is unavailable: {launcher}")
     expected = agent(app, config, launcher, config_path)
     path = plist_path(app)
-    try:
-        mode = path.lstat().st_mode
-        if stat.S_ISLNK(mode):
-            raise BackupError(f"LaunchAgent path must not be a symbolic link: {path}")
-        if not stat.S_ISREG(mode):
-            raise BackupError(f"LaunchAgent must be a regular file: {path}")
-        old_bytes = path.read_bytes()
-    except FileNotFoundError:
-        old_bytes = None
-    except OSError as error:
-        raise BackupError(f"Could not read existing LaunchAgent: {error}") from error
-    previous = None
-    if old_bytes is not None:
-        try:
-            previous = plistlib.loads(old_bytes)
-        except (ValueError, TypeError, ExpatError) as error:
-            raise BackupError(f"Could not read existing LaunchAgent: {error}") from error
-        if not isinstance(previous, dict) or previous.get("Label") != expected["Label"]:
-            raise BackupError(f"Refusing to replace a different LaunchAgent: {path}")
+    old_bytes, previous = _read_plist(path)
+    if previous is not None and previous.get("Label") != expected["Label"]:
+        raise BackupError(f"Refusing to replace a different LaunchAgent: {path}")
     was_loaded = _loaded(label(app))
     if was_loaded and old_bytes is None:
         raise BackupError(f"Loaded LaunchAgent has no plist to recover: {path}. Run stop before starting it again.")
@@ -166,14 +169,9 @@ def start(app: str, config: AppConfig, launcher: Path, config_path: Path) -> dic
 
 def stop(app: str) -> dict[str, object]:
     path = plist_path(app)
-    if path.is_symlink():
-        raise BackupError(f"LaunchAgent path must not be a symbolic link: {path}")
-    if path.exists():
-        try:
-            if plistlib.loads(path.read_bytes()).get("Label") != label(app):
-                raise BackupError(f"Refusing to remove a different LaunchAgent: {path}")
-        except (ValueError, TypeError) as error:
-            raise BackupError(f"Could not read existing LaunchAgent: {error}") from error
+    _, previous = _read_plist(path)
+    if previous is not None and previous.get("Label") != label(app):
+        raise BackupError(f"Refusing to remove a different LaunchAgent: {path}")
     if _loaded(label(app)):
         _launchctl("bootout", service(app))
     path.unlink(missing_ok=True)
@@ -184,18 +182,19 @@ def status(app: str, config: AppConfig, launcher: Path, config_path: Path) -> di
     from .apps import discover
 
     path = plist_path(app)
+    installed = False
     actual = None
-    if path.is_file() and not path.is_symlink():
-        try:
-            actual = plistlib.loads(path.read_bytes())
-        except (ValueError, TypeError, OSError):
-            pass
+    try:
+        installed = path.exists()
+        _, actual = _read_plist(path)
+    except (OSError, BackupError):
+        pass
     loaded = _loaded(label(app))
     expected = agent(app, config, launcher, config_path) if config.schedule.frequency != "off" else None
     result = {
         "app": app,
         "loaded": loaded,
-        "installed": path.exists(),
+        "installed": installed,
         "configured": config.schedule.frequency,
         "time": config.schedule.time,
         "weekday": config.schedule.weekday if config.schedule.frequency == "weekly" else None,

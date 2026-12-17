@@ -720,6 +720,54 @@ APP = App(
                 launchctl.assert_not_called()
                 self.assertIn(message, json.loads(output.getvalue())["errors"][0]["message"])
 
+    def test_status_reports_an_invalid_agent_and_stop_leaves_it_alone(self):
+        cases = (
+            ("damaged", "Could not read existing LaunchAgent"),
+            ("array", "LaunchAgent plist must contain a dictionary"),
+            ("directory", "LaunchAgent must be a regular file"),
+            ("symlink", "must not be a symbolic link"),
+            ("foreign", "Refusing to remove a different LaunchAgent"),
+        )
+        for invalid, message in cases:
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as temporary:
+                home = Path(temporary)
+                app = "bartender"
+                launcher = home / "localbackup"
+                launcher.touch()
+                path = scheduler.plist_path(app, home)
+                path.parent.mkdir(parents=True)
+                if invalid == "damaged":
+                    path.write_bytes(b'<?xml version="1.0"?><plist><dict>')
+                elif invalid == "array":
+                    path.write_bytes(plistlib.dumps(["unexpected array"]))
+                elif invalid == "directory":
+                    path.mkdir()
+                elif invalid == "symlink":
+                    linked = home / "linked.plist"
+                    linked.write_bytes(plistlib.dumps({"Label": scheduler.label(app)}))
+                    path.symlink_to(linked)
+                else:
+                    path.write_bytes(plistlib.dumps({"Label": "com.example.other-job"}))
+                original = path.lstat()
+                with (
+                    patch.dict(os.environ, {"HOME": temporary}),
+                    patch.object(scheduler, "_loaded", return_value=True),
+                    patch.object(scheduler, "_launchctl") as launchctl,
+                    redirect_stdout(StringIO()) as output,
+                ):
+                    self.assertEqual(main(["status", app, "--json"], launcher=launcher), 0, output.getvalue())
+                    report, = json.loads(output.getvalue())["results"]
+                    self.assertTrue(report["loaded"])
+                    self.assertTrue(report["installed"])
+                    self.assertEqual(report["configured"], "weekly")
+                    self.assertFalse(report["matches_config"])
+                    with self.assertRaisesRegex(BackupError, message):
+                        scheduler.stop(app)
+                launchctl.assert_not_called()
+                retained = path.lstat()
+                self.assertEqual((retained.st_ino, retained.st_mode, retained.st_mtime_ns),
+                                 (original.st_ino, original.st_mode, original.st_mtime_ns))
+
     def test_failed_schedule_update_restores_previous_plist_and_loaded_agent(self):
         replace = os.replace
         for failure in ("publish", "bootstrap", "interrupt"):
