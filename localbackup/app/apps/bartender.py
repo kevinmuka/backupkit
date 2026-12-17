@@ -141,13 +141,18 @@ def _run_backup(settings, args):
     )
 
 
+def _import_preferences(path: Path) -> None:
+    result = subprocess.run(["/usr/bin/defaults", "import", DOMAIN, str(path)], capture_output=True, text=True)
+    if result.returncode:
+        detail = result.stderr.strip() or f"defaults import exited with status {result.returncode}"
+        raise BackupError(f"Could not import Bartender preferences: {detail}")
+
+
 def _rollback_restore(store_files: tuple[Path, ...], safety: Path, staging: Path) -> list[str]:
     failures = []
     try:
-        subprocess.run(
-            ["/usr/bin/defaults", "import", DOMAIN, str(safety / "preferences.plist")], check=True,
-        )
-    except (OSError, subprocess.SubprocessError) as error:
+        _import_preferences(safety / "preferences.plist")
+    except (BackupError, OSError, subprocess.SubprocessError) as error:
         failures.append(f"preferences: {error}")
     for path in store_files:
         saved = safety / path.name
@@ -216,7 +221,7 @@ def restore_bartender(
         staged_preferences.write_bytes(preferences)
         try:
             progress.phase("Applying restored settings")
-            subprocess.run(["/usr/bin/defaults", "import", DOMAIN, str(staged_preferences)], check=True)
+            _import_preferences(staged_preferences)
             for path in sidecars:
                 path.unlink(missing_ok=True)
             os.replace(staged, target)

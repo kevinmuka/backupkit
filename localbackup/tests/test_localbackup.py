@@ -1038,6 +1038,30 @@ APP = App(
             self.assertEqual((destination / "folder/file").read_text(), "settings")
             self.assertEqual(list(destination.iterdir()), [destination / "folder"])
 
+    def test_zip_applies_child_permissions_before_restricting_parent_access(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, destination = root / "settings.zip", root / "extract"
+            parent = destination / "parent"
+            child = parent / "child"
+            with ZipFile(source, "w") as bundle:
+                for name, mode in (("Settings/parent/child/", 0o750), ("Settings/parent/", 0o400)):
+                    entry = ZipInfo(name)
+                    entry.create_system = 3
+                    entry.external_attr = (stat.S_IFDIR | mode) << 16
+                    bundle.writestr(entry, "")
+                bundle.writestr("Settings/parent/child/file", "settings")
+            try:
+                with patch.object(Path, "chmod", autospec=True, side_effect=Path.chmod) as chmod:
+                    restore.extract_zip_tree(source, destination, "Settings")
+                self.assertEqual([call.args for call in chmod.call_args_list[-2:]], [(child, 0o750), (parent, 0o400)])
+                self.assertEqual(stat.S_IMODE(parent.stat().st_mode), 0o400)
+            finally:
+                if parent.is_dir():
+                    parent.chmod(0o700)
+            self.assertEqual(stat.S_IMODE(child.stat().st_mode), 0o750)
+            self.assertEqual((child / "file").read_text(), "settings")
+
     def test_validation_and_restore_report_an_invalid_zip_consistently(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
@@ -1161,6 +1185,50 @@ APP = App(
                 self.assertEqual(database.execute("SELECT value FROM layout").fetchone()[0], "old")
             self.assertEqual(defaults.call_count, 2)
 
+    def test_bartender_reports_defaults_import_failure_through_json(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {"HOME": temporary}):
+            home = Path(temporary)
+            store_dir = home / "Library/Group Containers" / bartender.GROUP_CONTAINER / "Library/Application Support"
+            store_dir.mkdir(parents=True)
+            database_path = home / "settings.db"
+            with closing(sqlite3.connect(database_path)) as database:
+                database.execute("CREATE TABLE layout (value TEXT)")
+            old_preferences = plistlib.dumps({"Layout": "old"})
+            new_preferences = plistlib.dumps({"Layout": "new"})
+            archive_path = home / "settings.zip"
+            with ZipFile(archive_path, "w") as zip_file:
+                zip_file.writestr(f"{bartender.ARCHIVE_ROOT}/{bartender.PREFERENCES_MEMBER}", new_preferences)
+                zip_file.write(database_path, f"{bartender.ARCHIVE_ROOT}/{bartender.DATABASE_MEMBER}")
+            imports = []
+
+            def fake_defaults(argv, **kwargs):
+                if argv[1] == "export":
+                    return subprocess.CompletedProcess(argv, 0, stdout=old_preferences)
+                preferences = Path(argv[-1]).read_bytes()
+                imports.append(preferences)
+                if preferences == new_preferences:
+                    message = "defaults could not write the test domain"
+                    if not kwargs.get("capture_output"):
+                        print(message, file=sys.stderr)
+                    if kwargs.get("check"):
+                        raise subprocess.CalledProcessError(1, argv)
+                    return subprocess.CompletedProcess(argv, 1, stderr=message)
+                return subprocess.CompletedProcess(argv, 0, stderr="")
+
+            with (
+                patch.object(bartender, "process_running", return_value=False),
+                patch.object(bartender.subprocess, "run", side_effect=fake_defaults),
+                redirect_stdout(StringIO()) as output,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                status = main(["restore", "bartender", "--archive", str(archive_path), "--apply", "--json"])
+            self.assertEqual(status, 1, output.getvalue())
+            self.assertEqual(imports, [new_preferences, old_preferences])
+            self.assertEqual(stderr.getvalue(), "")
+            error, = json.loads(output.getvalue())["errors"]
+            self.assertIn("defaults could not write the test domain", error["message"])
+            self.assertEqual(list(store_dir.iterdir()), [])
+
     def test_bartender_restore_recovers_preferences_and_store_after_interruption(self):
         replace = os.replace
         cases = (
@@ -1201,7 +1269,7 @@ APP = App(
                         return subprocess.CompletedProcess(argv, 0, stdout=current_preferences)
                     preferences = Path(argv[-1]).read_bytes()
                     if preferences == old_preferences and defaults_fail:
-                        raise subprocess.CalledProcessError(1, argv)
+                        return subprocess.CompletedProcess(argv, 1, stderr="defaults rejected the previous plist")
                     current_preferences = preferences
                     return subprocess.CompletedProcess(argv, 0)
 
@@ -1228,6 +1296,7 @@ APP = App(
                 if defaults_fail:
                     self.assertIsInstance(failure.exception, BackupError)
                     self.assertIn(str(saved), str(failure.exception))
+                    self.assertIn("defaults rejected the previous plist", str(failure.exception))
                 else:
                     self.assertIsInstance(failure.exception, KeyboardInterrupt)
                 self.assertEqual({path.name for path in directory.iterdir()}, set(originals) if had_store else set())

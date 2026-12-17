@@ -67,7 +67,8 @@ def extract_zip_tree(source: Path, destination: Path, root: str, *, allow_symlin
                     target.chmod(entry.permissions)
         if extraction is not None:
             extraction.completed = len(entries)
-    for directory, mode in reversed(directory_modes):
+    # A parent can lose search permission, so set child modes first.
+    for directory, mode in sorted(directory_modes, key=lambda item: len(item[0].parts), reverse=True):
         directory.chmod(mode)
 
 
