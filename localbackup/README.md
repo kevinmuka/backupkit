@@ -79,11 +79,11 @@ the progress display, even in an interactive terminal.
 Place global `--config` before the command and `--json` after the command or
 app name. Run `localbackup now alfred --help` or the corresponding app help to
 see only valid flags. A successful operation exits with status 0, an operation
-failure with 1, and an invalid command line with 2. For multi-app operations,
-JSON contains `ok`, `results`, and `errors`; `list` and `init` have their own
-small JSON shapes. Invalid command lines are reported by the argument parser,
-not as JSON. Automation should check the exit status and inspect errors, not
-infer success from the presence of some `results`.
+failure with 1, an invalid command line with 2, and an interruption with 130.
+For multi-app operations, JSON contains `ok`, `results`, and `errors`. `list`
+and `init` have their own small JSON shapes. Invalid command lines are
+reported as argument parser messages. Automation should check the exit status
+and inspect `errors` even when `results` contains completed operations.
 
 ```sh
 localbackup now alfred --json
@@ -300,8 +300,10 @@ is already in progress, retry after that operation finishes.
 apps individually. They are **not atomic**: one app may succeed while another
 fails. Inspect every entry in `results` and `errors` in JSON output; any error
 causes a nonzero exit. `start all` can leave earlier apps scheduled if a later
-app fails. `run` is an alias of `now`. `stop` does not require a valid TOML
-file; other app operations load and validate the whole config first.
+app fails. On `Ctrl-C`, the report keeps the results and errors already collected,
+identifies the interrupted app, and skips the remaining apps. `run` is an alias
+of `now`. `stop` can run with an invalid TOML file. Other app operations load
+and validate the whole config first.
 
 An unconverted Backup Preferences workflow can still have its old LaunchAgent.
 `localbackup start alfred` refuses to enable a second schedule while that

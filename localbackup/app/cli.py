@@ -157,10 +157,11 @@ def _backup_args(args: argparse.Namespace, app: str) -> argparse.Namespace:
     return result
 
 
-def _execute(args: argparse.Namespace, launcher: Path) -> dict[str, object]:
+def _execute(args: argparse.Namespace, launcher: Path) -> tuple[dict[str, object], bool]:
+    """Execute a command and report whether it was interrupted."""
     apps = discover()
     if args.command == "list":
-        return {"apps": list(apps)}
+        return {"apps": list(apps)}, False
     path = _config_path(args.config)
     if args.command == "init":
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -170,7 +171,7 @@ def _execute(args: argparse.Namespace, launcher: Path) -> dict[str, object]:
             path.chmod(0o600)
         except FileExistsError as error:
             raise BackupError(f"Configuration already exists: {path}") from error
-        return {"config": str(path), "created": True}
+        return {"config": str(path), "created": True}, False
     settings = config.load(path) if args.command != "stop" else {}
     interactive = not args.json
     if args.command == "restore":
@@ -180,7 +181,7 @@ def _execute(args: argparse.Namespace, launcher: Path) -> dict[str, object]:
         label = "Restore" if args.apply else "Validate restore"
         with app_lock(args.app), progress.activity(f"{args.app} · {label}", enabled=interactive):
             result = app.restore(app_settings, args)
-            return {"ok": True, **result}
+            return {"ok": True, **result}, False
     if args.command not in CORE_COMMANDS:
         app = apps[args.app]
         command = _extension(app, args.command)
@@ -190,17 +191,18 @@ def _execute(args: argparse.Namespace, launcher: Path) -> dict[str, object]:
             payload = command.run(app_settings, args)
             if not isinstance(payload, dict):
                 raise BackupError(f"{command.name} {app.name} must return a result dictionary")
-            return {"ok": True, "app": app.name, "result": payload}
+            return {"ok": True, "app": app.name, "result": payload}, False
     results: list[dict[str, object]] = []
     errors: list[dict[str, str]] = []
+    interrupted = False
     names = _selected(args.app)
     action = {
         "now": "Backup", "run": "Backup", "start": "Start automatic backups",
         "stop": "Stop automatic backups", "status": "Check schedule", "archives": "Find archives",
     }[args.command]
     for index, app in enumerate(names, 1):
-        count = f" ({index}/{len(names)})" if len(names) > 1 else ""
         try:
+            count = f" ({index}/{len(names)})" if len(names) > 1 else ""
             with progress.activity(f"{app}{count} · {action}", enabled=interactive):
                 if args.command in ("now", "run", "start"):
                     with app_lock(app):
@@ -221,9 +223,13 @@ def _execute(args: argparse.Namespace, launcher: Path) -> dict[str, object]:
                 else:
                     entry = {"app": app, "archives": restore.archives(apps[app], settings[app])}
             results.append(entry)
+        except KeyboardInterrupt:
+            errors.append({"app": app, "message": "Interrupted"})
+            interrupted = True
+            break
         except Exception as error:
             errors.append({"app": app, "message": str(error)})
-    return {"ok": not errors, "results": results, "errors": errors}
+    return {"ok": not errors, "results": results, "errors": errors}, interrupted
 
 
 def main(argv: list[str] | None = None, *, launcher: Path | None = None) -> int:
@@ -236,7 +242,7 @@ def main(argv: list[str] | None = None, *, launcher: Path | None = None) -> int:
     args = parser().parse_args(argv)
     interrupted = False
     try:
-        output = _execute(args, launcher or Path.home() / ".config/scripts/localbackup")
+        output, interrupted = _execute(args, launcher or Path.home() / ".config/scripts/localbackup")
     except KeyboardInterrupt:
         interrupted = True
         output = {"ok": False, "results": [], "errors": [

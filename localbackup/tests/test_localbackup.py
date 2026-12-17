@@ -250,6 +250,42 @@ APP = App(
         self.assertEqual(status, 0)
         self.assertEqual(output.getvalue().strip(), '{"apps": ["alfred", "bartender", "firefox"]}')
 
+    def test_interrupted_all_keeps_completed_results_and_prior_errors(self):
+        for json_output in (True, False):
+            with self.subTest(json_output=json_output), tempfile.TemporaryDirectory() as temporary:
+                archive = {"kind": "preferences", "path": str(Path(temporary) / "completed.zip")}
+                skipped = Mock(return_value=[])
+                registered = {
+                    "alfred": replace(alfred.APP, backup=Mock(return_value=[archive])),
+                    "bartender": replace(bartender.APP, backup=Mock(side_effect=BackupError("Earlier failure"))),
+                    "firefox": replace(firefox.APP, backup=Mock(side_effect=KeyboardInterrupt)),
+                    "later": replace(firefox.APP, name="later", default_subdir="apps/later", backup=skipped),
+                }
+                with (
+                    patch.dict(os.environ, {"HOME": temporary}),
+                    patch.object(apps, "discover", return_value=registered),
+                    patch("app.cli.discover", return_value=registered),
+                    redirect_stdout(StringIO()) as output,
+                    redirect_stderr(StringIO()) as errors,
+                ):
+                    code = main(["now", "all", *(["--json"] if json_output else [])])
+                self.assertEqual(code, 130)
+                skipped.assert_not_called()
+                if json_output:
+                    self.assertEqual(json.loads(output.getvalue()), {
+                        "ok": False,
+                        "results": [{"app": "alfred", "archives": [archive]}],
+                        "errors": [
+                            {"app": "bartender", "message": "Earlier failure"},
+                            {"app": "firefox", "message": "Interrupted"},
+                        ],
+                    })
+                    self.assertEqual(errors.getvalue(), "")
+                else:
+                    self.assertIn(archive["path"], output.getvalue())
+                    self.assertIn("bartender: Earlier failure", errors.getvalue())
+                    self.assertIn("firefox: Interrupted", errors.getvalue())
+
     def test_stop_requires_an_explicit_app_or_all(self):
         with (
             patch("app.cli.app_lock", return_value=nullcontext()),
