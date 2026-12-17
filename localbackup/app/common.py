@@ -36,7 +36,7 @@ def process_running(*names: str, ignore_case: bool = False) -> bool:
 
 @contextmanager
 def app_lock(app: str):
-    """Prevent a scheduled run, a manual run, and a restore from overlapping."""
+    """Prevent backup, restore, and schedule changes for the same app from overlapping."""
     directory = restricted_directory(Path.home() / ".local/state/localbackup")
     path = directory / f"{app}.lock"
     if path.is_symlink():
@@ -46,7 +46,7 @@ def app_lock(app: str):
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise BackupError(f"A {app} backup or restore is already in progress") from error
+            raise BackupError(f"A {app} backup, restore, or schedule change is already in progress") from error
         yield
     finally:
         os.close(descriptor)

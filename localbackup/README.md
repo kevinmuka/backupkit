@@ -86,8 +86,8 @@ not as JSON. Automation should check the exit status and inspect errors, not
 infer success from the presence of some `results`.
 
 ```sh
-"$HOME/.config/scripts/localbackup" now alfred --json
-"$HOME/.config/scripts/localbackup" now bartender --json
+localbackup now alfred --json
+localbackup now bartender --json
 ```
 
 The customized Alfred Backup Preferences workflow can act as a UI for this
@@ -114,11 +114,16 @@ python3 integrations/alfred/install_alfred_workflow.py \
   --workflow "$HOME/Library/Application Support/Alfred/Alfred.alfredpreferences/workflows/user.workflow.YOUR_ID"
 ```
 
-Running the installer on an already converted workflow refreshes only the
-bridge. This preserves the workflow graph, its preferences, and additions such
-as Notificator. The installed workflow is outside Git. The bridge calls
-`~/.config/scripts/localbackup`, so changes to the CLI become available as soon
-as that installation is updated. The installer does not start a LaunchAgent.
+On an already converted workflow, the installer keeps the workflow graph and
+preferences and replaces the installed `localbackup_bridge.py` with the
+versioned file. The saved workflow copy contains the previous bridge. If you
+customized the bridge itself, for example to call Notificator, preserve or
+reapply that customization before using the refreshed bridge.
+
+The installed bridge calls `~/.config/scripts/localbackup`. If an upgrade
+changes only the CLI behind that launcher, the existing bridge can keep
+using it without an installer refresh. The installer does not start a
+LaunchAgent.
 
 ## Alfred
 
@@ -283,6 +288,12 @@ requires an app name or the explicit target `all`. A bare `status` or
 whether the agent is loaded, whether its file is installed, and whether it
 matches the current TOML settings. A loaded calendar agent normally waits
 between runs; this does not mean a backup process is active.
+
+If a schedule update fails, `start` tries to restore the previous plist and
+reload the agent if it was active. When rollback fails and a separate copy of
+the previous plist is retained, the error gives its path. Backups, restores,
+and schedule changes share a lock per app. If `stop` reports that an operation
+is already in progress, retry after that operation finishes.
 
 `now all`, `start all`, `stop all`, `status all`, and `archives all` process
 apps individually. They are **not atomic**: one app may succeed while another

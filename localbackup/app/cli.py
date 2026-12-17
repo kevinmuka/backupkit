@@ -214,7 +214,8 @@ def _execute(args: argparse.Namespace, launcher: Path) -> dict[str, object]:
                             progress.phase("Applying schedule")
                             entry["schedule"] = scheduler.start(app, settings[app], launcher, path)
                 elif args.command == "stop":
-                    entry = scheduler.stop(app)
+                    with app_lock(app):
+                        entry = scheduler.stop(app)
                 elif args.command == "status":
                     entry = scheduler.status(app, settings[app], launcher, path)
                 else:

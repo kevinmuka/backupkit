@@ -125,6 +125,7 @@ APP = App(
                     self.assertEqual(main(["--config", str(config_path), "status", "sampleapp", "--json"]), 0)
                 with (
                     redirect_stdout(StringIO()),
+                    patch("app.cli.app_lock", return_value=nullcontext()),
                     patch("app.cli.scheduler.stop", return_value={"app": "sampleapp"}),
                 ):
                     self.assertEqual(main(["stop", "sampleapp", "--json"]), 0)
@@ -249,6 +250,7 @@ APP = App(
 
     def test_stop_requires_an_explicit_app_or_all(self):
         with (
+            patch("app.cli.app_lock", return_value=nullcontext()),
             patch.object(scheduler, "stop", side_effect=lambda app: {"app": app}) as stop,
             redirect_stdout(StringIO()),
             redirect_stderr(StringIO()),
@@ -264,6 +266,21 @@ APP = App(
 
             self.assertEqual(main(["stop", "all"]), 0)
             self.assertEqual([call.args[0] for call in stop.call_args_list], ["alfred", "bartender", "firefox"])
+
+    def test_stop_shares_the_lock_used_by_start(self):
+        from app.common import app_lock
+
+        with tempfile.TemporaryDirectory() as temporary, patch.object(Path, "home", return_value=Path(temporary)):
+            with (
+                app_lock("alfred"),
+                redirect_stdout(StringIO()) as output,
+                patch.object(scheduler, "stop", side_effect=lambda app: {"app": app}) as stop,
+            ):
+                self.assertEqual(main(["stop", "alfred", "--json"]), 1)
+                self.assertIn("already in progress", output.getvalue())
+                stop.assert_not_called()
+                self.assertEqual(main(["stop", "bartender", "--json"]), 0)
+                stop.assert_called_once_with("bartender")
 
     def test_firefox_backup_and_restore_preserve_profiles_and_registration(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-firefox-test-") as directory:
@@ -495,6 +512,55 @@ APP = App(
                 self.assertFalse(stopped["loaded"])
                 self.assertFalse(path.exists())
                 self.assertEqual(launchctl.call_count, 2)
+
+    def test_failed_schedule_update_restores_previous_plist_and_loaded_agent(self):
+        replace = os.replace
+        for failure in ("publish", "bootstrap", "interrupt"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                home = Path(temporary)
+                launcher = home / "localbackup"
+                launcher.touch()
+                config_path = home / "config.toml"
+                app = "bartender"
+                path = scheduler.plist_path(app, home)
+                path.parent.mkdir(parents=True)
+                previous = plistlib.dumps({"Label": scheduler.label(app), "StartCalendarInterval": {"Hour": 4}})
+                path.write_bytes(previous)
+                settings = config.AppConfig(home / "archives", 12, config.Schedule("weekly", "03:15", "monday"))
+                active = True
+                loaded_plist = previous
+
+                def publish(source, destination):
+                    if failure == "publish" and destination == path:
+                        raise OSError("could not publish plist")
+                    replace(source, destination)
+
+                def launchctl(action, *args):
+                    nonlocal active, loaded_plist
+                    if action == "bootout":
+                        active = False
+                    else:
+                        contents = path.read_bytes()
+                        if failure == "bootstrap" and contents != previous:
+                            raise BackupError("bootstrap failed")
+                        active = True
+                        loaded_plist = contents
+                        if failure == "interrupt" and contents != previous:
+                            raise KeyboardInterrupt
+
+                errors = {"publish": OSError, "bootstrap": BackupError, "interrupt": KeyboardInterrupt}
+                with (
+                    patch.object(Path, "home", return_value=home),
+                    patch.object(scheduler, "_loaded", side_effect=lambda _: active),
+                    patch.object(scheduler, "_launchctl", side_effect=launchctl),
+                    patch.object(scheduler.os, "replace", side_effect=publish),
+                ):
+                    with self.assertRaises(errors[failure]):
+                        scheduler.start(app, settings, launcher, config_path)
+                self.assertTrue(active)
+                self.assertEqual(loaded_plist, previous)
+                self.assertEqual(path.read_bytes(), previous)
+                self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_alfred_restore_previews_then_preserves_old_settings(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-restore-") as temporary:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -70,39 +71,60 @@ def start(app: str, config: AppConfig, launcher: Path, config_path: Path) -> dic
     if path.is_symlink():
         raise BackupError(f"LaunchAgent path must not be a symbolic link: {path}")
     old_bytes = path.read_bytes() if path.exists() else None
+    previous = None
     if old_bytes is not None:
         try:
             previous = plistlib.loads(old_bytes)
         except (ValueError, TypeError) as error:
             raise BackupError(f"Could not read existing LaunchAgent: {error}") from error
-        if previous.get("Label") != label(app):
+        if not isinstance(previous, dict) or previous.get("Label") != label(app):
             raise BackupError(f"Refusing to replace a different LaunchAgent: {path}")
     was_loaded = _loaded(label(app))
-    if old_bytes is not None and plistlib.loads(old_bytes) == expected and was_loaded:
+    if was_loaded and old_bytes is None:
+        raise BackupError(f"Loaded LaunchAgent has no plist to recover: {path}. Run stop before starting it again.")
+    if previous == expected and was_loaded:
         return status(app, config, launcher, config_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     restricted_directory(Path.home() / "Library/Logs/localbackup")
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{label(app)}-", delete=False) as stream:
-        pending = Path(stream.name)
-        os.chmod(pending, 0o600)
-        plistlib.dump(expected, stream)
+    staging = Path(tempfile.mkdtemp(dir=path.parent, prefix=f".{label(app)}-"))
+    pending = staging / "new.plist"
+    saved = staging / "previous.plist"
+    domain = f"gui/{os.getuid()}"
+    keep_staging = False
     try:
-        if was_loaded:
-            _launchctl("bootout", service(app))
-        os.replace(pending, path)
+        pending.write_bytes(plistlib.dumps(expected))
+        pending.chmod(0o600)
+        if old_bytes is not None:
+            saved.write_bytes(old_bytes)
+            saved.chmod(0o600)
         try:
-            _launchctl("bootstrap", f"gui/{os.getuid()}", str(path))
-        except BackupError:
-            if old_bytes is None:
-                path.unlink(missing_ok=True)
-            else:
-                path.write_bytes(old_bytes)
-                os.chmod(path, 0o600)
-                if was_loaded:
-                    _launchctl("bootstrap", f"gui/{os.getuid()}", str(path))
+            if was_loaded:
+                _launchctl("bootout", service(app))
+            os.replace(pending, path)
+            _launchctl("bootstrap", domain, str(path))
+        except BaseException as error:
+            try:
+                # The rename or bootstrap may have completed before an interrupt arrived.
+                if not pending.exists():
+                    if _loaded(label(app)):
+                        _launchctl("bootout", service(app))
+                    if old_bytes is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        os.replace(saved, path)
+                if was_loaded and not _loaded(label(app)):
+                    _launchctl("bootstrap", domain, str(path))
+            except (BackupError, OSError) as rollback_error:
+                keep_staging = not pending.exists() and saved.exists()
+                original = f" Previous plist saved at {saved}." if keep_staging else ""
+                cause = str(error) or type(error).__name__
+                raise BackupError(
+                    f"LaunchAgent update failed ({cause}). Rollback failed: {rollback_error}.{original}"
+                ) from error
             raise
     finally:
-        pending.unlink(missing_ok=True)
+        if not keep_staging:
+            shutil.rmtree(staging)
     return status(app, config, launcher, config_path)
 
 
