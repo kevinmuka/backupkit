@@ -4,9 +4,8 @@
 optional user LaunchAgents. It does not contact a cloud service. Run
 `macbackup` separately after the archives are ready.
 
-The launcher is `~/.config/scripts/localbackup` when the dotfiles are installed.
-The implementation lives in `lib/localbackup/`. Application modules are under
-`lib/localbackup/apps/`; shared archive validation, configuration, restore,
+The launcher is [`bin/localbackup`](bin/localbackup). Application modules live
+in `app/apps/`; shared archive validation, configuration, restore,
 scheduling, and CLI modules stay at the package root. The built-in applications
 are `alfred`, `bartender`, and `firefox`. The command discovers application modules by
 filename instead of maintaining an app-name list in the shared code.
@@ -16,32 +15,38 @@ filename instead of maintaining an app-name list in the shared code.
 `localbackup` runs on macOS with Python 3.11 or later and uses only the Python
 standard library. The built-in modules also use macOS `ditto`, `defaults`,
 `pgrep`, `scutil`, and `launchctl`; Bartender backup requires Bartender 7 and
-its local settings database. Run the launcher in this checkout to check the
-interpreter and module discovery before installing it:
+its local settings database.
+
+From the `localbackup/` directory in a permanent BackupKit checkout:
 
 ```sh
 python3 --version
-./home/.config/scripts/localbackup list
+./bin/localbackup list
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/bin/localbackup" "$HOME/.local/bin/localbackup"
+"$HOME/.local/bin/localbackup" list
 ```
 
-The launcher locates `lib/localbackup/` relative to its **resolved** file
-path. Install it as a symlink to `home/.config/scripts/localbackup` in a
-permanent checkout; copying only the launcher does not install the package.
-The dotfiles root README explains the repository's symlink installer. For a
-manual installation, from the permanent checkout and only if the destination
-does not already exist:
+Add `~/.local/bin` to `PATH` to run `localbackup` by name. The launcher
+resolves its symlink to load `app/` from the checkout. Keep that checkout in
+place while using the symlink. You can also run the launcher by absolute path
+from any directory. The configuration remains at
+`~/.config/localbackup/config.toml`, or at the path passed with `--config`.
 
-```sh
-mkdir -p "$HOME/.config/scripts"
-ln -s "$PWD/home/.config/scripts/localbackup" "$HOME/.config/scripts/localbackup"
-"$HOME/.config/scripts/localbackup" list
-```
+For Zsh completion, source `completions/zsh/localbackup.zsh` from its absolute
+path in `~/.zshrc` before `compinit`. It can also be sourced in an existing
+interactive shell.
 
-Inspect an existing destination before replacing it; `ln -s` will fail rather
-than overwrite it. Use the full launcher path if `~/.config/scripts` is not in
-`PATH`. Install the Zsh completion and integration from `home/.zsh/` if you
-want Tab completion. Do not enable a LaunchAgent from a temporary checkout:
-it records an absolute launcher and Python interpreter path.
+The [dotfiles](https://github.com/kevinmuka/dotfiles) install exposes the same
+command at `~/.config/scripts/localbackup` and loads the completion from the
+pinned BackupKit checkout. Existing LaunchAgents and Alfred workflows use that
+stable launcher path. Initialise the `tools/backupkit` submodule before using
+the updated launcher.
+
+A LaunchAgent records the absolute path of the launcher used to start the
+schedule and the absolute Python interpreter path. Use a permanent path for
+both. If either path moves, verify manual backup from the new launcher before
+running `start APP` again to update the schedule.
 
 Installing files or creating a TOML config does not start automatic backups.
 Use `now APP` for a first manual backup and inspect its archive before using
@@ -86,18 +91,26 @@ infer success from the presence of some `results`.
 ```
 
 The customized Alfred Backup Preferences workflow can act as a UI for this
-CLI. Run the versioned [installer](../../tools/localbackup/install_alfred_workflow.py)
+CLI. Run the versioned [installer](integrations/alfred/install_alfred_workflow.py)
 against its installed workflow folder. The installer saves a complete copy in
 a temporary folder. On the first conversion, it installs the
-[bridge](../../lib/localbackup/integrations/alfred_workflow_bridge.py)
+[bridge](integrations/alfred/alfred_workflow_bridge.py)
 and replaces the workflow's backup, restore, schedule, stop, and status scripts
 with CLI calls. The converted workflow uses its own keyword and restore
 confirmation settings. Archive locations, retention, and schedules come from
-`~/.config/localbackup/config.toml`. Run this from the dotfiles checkout
-that contains the installer.
+`~/.config/localbackup/config.toml`. For a standalone installation, also expose
+`bin/localbackup` through the bridge's stable path
+`~/.config/scripts/localbackup`. If that path is absent, create a symlink:
 
 ```sh
-python3 tools/localbackup/install_alfred_workflow.py \
+mkdir -p "$HOME/.config/scripts"
+ln -s "$PWD/bin/localbackup" "$HOME/.config/scripts/localbackup"
+```
+
+Run the installer from `localbackup/` in the BackupKit checkout.
+
+```sh
+python3 integrations/alfred/install_alfred_workflow.py \
   --workflow "$HOME/Library/Application Support/Alfred/Alfred.alfredpreferences/workflows/user.workflow.YOUR_ID"
 ```
 
@@ -336,7 +349,7 @@ setting was restored atomically.
 
 The Zsh completion uses the same conditional menu colors as macbackup. Reload
 an existing shell after installation, or source
-`~/.zsh/integrations/localbackup.zsh` to register it. It asks the local
+`completions/zsh/localbackup.zsh` from the checkout to register it. It asks the local
 `localbackup --completion-spec` metadata path for app names and options. This
 starts Python without reading TOML. For restore, press Tab after an archive flag or
 `--flag=` to list matching files in its configured directory, newest first,
@@ -351,9 +364,9 @@ the completion file.
 
 For a start-to-finish example, including a complete module, configuration,
 backup and restore checks, scheduling, completion, and deployment, see
-[Writing an application module](APP_MODULE_GUIDE.md).
+[Writing an application module](docs/APP_MODULE_GUIDE.md).
 
-Add one public Python module, `lib/localbackup/apps/NAME.py`, and export an
+Add one public Python module, `app/apps/NAME.py`, and export an
 `APP` value built with `App` from `._api`. The module filename and `APP.name`
 must match. Modules whose names begin with `_` are reserved for shared helpers.
 The descriptor supplies a default archive subfolder, schedule time, TOML
@@ -394,7 +407,7 @@ running a cloud transfer.
 ## Troubleshooting
 
 If `localbackup list` fails to import the package, check that the installed
-launcher resolves into the checkout containing `lib/localbackup/` and that its
+launcher resolves into the checkout containing `app/` and that its
 `python3` is version 3.11 or later. A copied launcher by itself is not an
 installation. If a newly added app is missing from `list` or completion, check
 which checkout the installed launcher uses, whether the module's filename and
@@ -429,18 +442,19 @@ app name and an overall activity bar even when the module reports no phases.
 and ZIP checks. `restore.py` provides archive lookup, extraction, and directory
 replacement. Each app owns its backup and restore logic. The shared modules
 use the declared app contract without importing individual app modules.
-`integrations/alfred_workflow_bridge.py` converts CLI JSON to Alfred Script
+`integrations/alfred/alfred_workflow_bridge.py` converts CLI JSON to Alfred Script
 Filter results and notifications, and preserves its own workflow folder across
 an Alfred-initiated restore. The workflow installer keeps the installed Alfred
 UI connected to the versioned bridge.
 
-Keep the [application module guide](APP_MODULE_GUIDE.md), CLI help, TOML
+Keep the [application module guide](docs/APP_MODULE_GUIDE.md), CLI help, TOML
 examples, and Zsh completion in sync when changing the module contract. Test
 with disposable app data and a temporary home; the focused suite is:
 
 ```sh
-python3 -B -m unittest discover -s tests/localbackup -p 'test_*.py'
-zsh -n home/.zsh/completions/_localbackup home/.zsh/integrations/localbackup.zsh
+python3 -B -m unittest discover -s tests -p 'test_*.py'
+zsh -n completions/zsh/_localbackup
+zsh -n completions/zsh/localbackup.zsh
 git diff --check
 ```
 

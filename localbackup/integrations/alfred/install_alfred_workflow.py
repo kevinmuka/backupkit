@@ -127,8 +127,7 @@ Workflow Data can be restored with the localbackup CLI.
 
 Keep the original workflow update source disabled: installing an upstream
 version can replace this integration. The version-controlled bridge and
-installer are in the dotfiles repository under lib/localbackup/integrations/
-and tools/localbackup/.
+installer are in the BackupKit repository under localbackup/integrations/alfred/.
 """
     return info
 
@@ -137,7 +136,7 @@ def install(workflow: Path) -> Path:
     info_path = workflow / "info.plist"
     if workflow.is_symlink() or not info_path.is_file() or info_path.is_symlink():
         raise ValueError("Expected a regular installed workflow folder and info.plist")
-    source = Path(__file__).resolve().parents[2] / "lib/localbackup/integrations/alfred_workflow_bridge.py"
+    source = Path(__file__).resolve().with_name("alfred_workflow_bridge.py")
     original = plistlib.loads(info_path.read_bytes())
     patched = None if integrated(original) else transform(original)
     bridge_path = workflow / "localbackup_bridge.py"

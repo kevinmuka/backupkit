@@ -1,6 +1,6 @@
 # Loaded before compinit by ~/.zshrc; safe to source again in an existing shell.
 () {
-  local completion_dir="$HOME/.zsh/completions"
+  local completion_dir="${${(%):-%x}:A:h}"
   [[ -r "$completion_dir/_localbackup" ]] || return 0
   if (( ${fpath[(Ie)$completion_dir]} == 0 )); then
     fpath=("$completion_dir" "${fpath[@]}")

@@ -4,9 +4,12 @@
 local curcontext="$curcontext" context state state_descr line
 local -A opt_args custom_commands
 local -a command_choices app_names app_specs fields
-local completion_launcher="${LOCALBACKUP_COMPLETION_LAUNCHER:-$HOME/.config/scripts/localbackup}"
+local completion_launcher="${LOCALBACKUP_COMPLETION_LAUNCHER:-}"
 if [[ ! -x "$completion_launcher" ]]; then
   completion_launcher="$(whence -p localbackup 2>/dev/null)"
+fi
+if [[ ! -x "$completion_launcher" ]]; then
+  completion_launcher="$HOME/.config/scripts/localbackup"
 fi
 [[ -n "$completion_launcher" && -x "$completion_launcher" ]] || return 1
 app_specs=("${(@f)$(PYTHONDONTWRITEBYTECODE=1 "$completion_launcher" --completion-spec 2>/dev/null)}")

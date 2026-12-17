@@ -157,7 +157,7 @@ def _backup_args(args: argparse.Namespace, app: str) -> argparse.Namespace:
     return result
 
 
-def _execute(args: argparse.Namespace) -> dict[str, object]:
+def _execute(args: argparse.Namespace, launcher: Path) -> dict[str, object]:
     apps = discover()
     if args.command == "list":
         return {"apps": list(apps)}
@@ -191,7 +191,6 @@ def _execute(args: argparse.Namespace) -> dict[str, object]:
             if not isinstance(payload, dict):
                 raise BackupError(f"{command.name} {app.name} must return a result dictionary")
             return {"ok": True, "app": app.name, "result": payload}
-    launcher = Path.home() / ".config/scripts/localbackup"
     results: list[dict[str, object]] = []
     errors: list[dict[str, str]] = []
     names = _selected(args.app)
@@ -226,7 +225,7 @@ def _execute(args: argparse.Namespace) -> dict[str, object]:
     return {"ok": not errors, "results": results, "errors": errors}
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, launcher: Path | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv == ["--completion-spec"]:
         print(completion_spec())
@@ -236,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     interrupted = False
     try:
-        output = _execute(args)
+        output = _execute(args, launcher or Path.home() / ".config/scripts/localbackup")
     except KeyboardInterrupt:
         interrupted = True
         output = {"ok": False, "results": [], "errors": [

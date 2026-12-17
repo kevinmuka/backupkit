@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from lib.localbackup.integrations import alfred_workflow_bridge as bridge
-from tools.localbackup.install_alfred_workflow import BACKUP_NOTIFICATION, KEEP, install, transform
+from integrations.alfred import alfred_workflow_bridge as bridge
+from integrations.alfred.install_alfred_workflow import BACKUP_NOTIFICATION, KEEP, install, transform
 
 
 class AlfredWorkflowBridgeTests(unittest.TestCase):
@@ -91,7 +91,7 @@ class AlfredWorkflowInstallerTests(unittest.TestCase):
             for name, content in files.items():
                 (workflow / name).write_bytes(content)
             (workflow / "localbackup_bridge.py").write_text("old bridge")
-            with patch("tools.localbackup.install_alfred_workflow.tempfile.mkdtemp", return_value=str(backup_root)):
+            with patch("integrations.alfred.install_alfred_workflow.tempfile.mkdtemp", return_value=str(backup_root)):
                 saved = install(workflow)
             for name, content in files.items():
                 self.assertEqual((workflow / name).read_bytes(), content)

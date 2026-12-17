@@ -19,14 +19,14 @@ out of the archive unless they are actually needed for recovery.
 The example below assumes all recoverable settings are regular files beneath
 `~/Library/Application Support/ExampleApp/`, and that the app is not writing
 them during backup. **That assumption is app-specific.** For live SQLite data,
-use `sqlite_snapshot` from `lib.localbackup.common` to capture committed data,
+use `sqlite_snapshot` from `app.common` to capture committed data,
 including WAL transactions, instead of copying the database file directly.
 For a native export, capture and validate that export instead. Do not use the
 example unchanged for an app with either of those requirements.
 
 ## 2. Add one module
 
-Create `lib/localbackup/apps/exampleapp.py` with the following content. The
+Create `app/apps/exampleapp.py` with the following content. The
 filename and `APP.name` must match. Public `.py` files in `apps/` are discovered
 automatically; helper modules should start with `_`.
 
@@ -369,19 +369,20 @@ Inspect the ZIP root, README, file list, CRC, and permissions. Compare restored 
 with the source. Verify that the preview leaves the destination untouched,
 that `--apply` keeps the previous settings, and that failures leave a usable
 previous copy. Test missing, empty, unreadable, symlinked, and malformed input;
-test while the app is running. The repository's `tests/localbackup/` contains
+test while the app is running. The repository's `tests/` contains
 an isolated third-app registration test and examples of synthetic app data.
 Run:
 
 ```sh
-python3 -B -m unittest discover -s tests/localbackup -p 'test_*.py'
-zsh -n home/.zsh/completions/_localbackup
+python3 -B -m unittest discover -s tests -p 'test_*.py'
+zsh -n completions/zsh/_localbackup
+zsh -n completions/zsh/localbackup.zsh
 git diff --check
 ```
 
 For the example module, a focused test can exercise the actual archive and
 restore callbacks without touching the user's app data. Put a test like this
-under `tests/localbackup/` and run it with the command above:
+under `tests/` and run it with the command above:
 
 ```python
 from argparse import Namespace
@@ -391,8 +392,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from lib.localbackup.apps import exampleapp
-from lib.localbackup.config import AppConfig, Schedule
+from app.apps import exampleapp
+from app.config import AppConfig, Schedule
 
 
 class ExampleAppTests(TestCase):

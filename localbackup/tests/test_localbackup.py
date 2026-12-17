@@ -18,11 +18,11 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
 
-from lib.localbackup import apps, archive, config, restore, scheduler
-from lib.localbackup.apps import alfred, bartender, firefox
-from lib.localbackup.apps._api import Command, Option
-from lib.localbackup.common import BackupError
-from lib.localbackup.cli import _backup_args, completion_spec, main, parser
+from app import apps, archive, config, restore, scheduler
+from app.apps import alfred, bartender, firefox
+from app.apps._api import Command, Option
+from app.common import BackupError
+from app.cli import _backup_args, completion_spec, main, parser
 
 
 class LocalBackupTests(unittest.TestCase):
@@ -104,15 +104,15 @@ APP = App(
                 with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                     parser().parse_args(["now", "sampleapp", "--preferences-source", str(root)])
                 output = StringIO()
-                with redirect_stdout(output), patch("lib.localbackup.cli.app_lock", return_value=nullcontext()):
+                with redirect_stdout(output), patch("app.cli.app_lock", return_value=nullcontext()):
                     status = main(["--config", str(config_path), "now", "sampleapp", "--json"])
                 self.assertEqual(status, 0, output.getvalue())
                 self.assertIn('"app": "sampleapp"', output.getvalue())
                 with (
                     redirect_stdout(StringIO()),
-                    patch("lib.localbackup.cli.app_lock", return_value=nullcontext()),
-                    patch("lib.localbackup.cli.scheduler.preflight"),
-                    patch("lib.localbackup.cli.scheduler.start", return_value={"loaded": True}),
+                    patch("app.cli.app_lock", return_value=nullcontext()),
+                    patch("app.cli.scheduler.preflight"),
+                    patch("app.cli.scheduler.start", return_value={"loaded": True}),
                 ):
                     self.assertEqual(main(["--config", str(config_path), "start", "sampleapp", "--json"]), 0)
                 settings = config.load(config_path)["sampleapp"]
@@ -120,16 +120,16 @@ APP = App(
                 self.assertEqual(scheduler.agent("sampleapp", settings, root / "launcher", config_path)["StartCalendarInterval"], {"Hour": 4, "Minute": 0, "Weekday": 1})
                 with (
                     redirect_stdout(StringIO()),
-                    patch("lib.localbackup.cli.scheduler.status", return_value={"app": "sampleapp"}),
+                    patch("app.cli.scheduler.status", return_value={"app": "sampleapp"}),
                 ):
                     self.assertEqual(main(["--config", str(config_path), "status", "sampleapp", "--json"]), 0)
                 with (
                     redirect_stdout(StringIO()),
-                    patch("lib.localbackup.cli.scheduler.stop", return_value={"app": "sampleapp"}),
+                    patch("app.cli.scheduler.stop", return_value={"app": "sampleapp"}),
                 ):
                     self.assertEqual(main(["stop", "sampleapp", "--json"]), 0)
                 output = StringIO()
-                with redirect_stdout(output), patch("lib.localbackup.cli.app_lock", return_value=nullcontext()):
+                with redirect_stdout(output), patch("app.cli.app_lock", return_value=nullcontext()):
                     self.assertEqual(main([
                         "--config", str(config_path), "restore", "sampleapp",
                         "--bundle", "Sample Backup.zip", "--json",
@@ -140,7 +140,7 @@ APP = App(
                     parser().parse_args(["inspect-archive", "firefox", "--verbose"])
                 self.assertEqual(wrong_app.exception.code, 2)
                 output = StringIO()
-                with redirect_stdout(output), patch("lib.localbackup.cli.app_lock", return_value=nullcontext()) as lock:
+                with redirect_stdout(output), patch("app.cli.app_lock", return_value=nullcontext()) as lock:
                     self.assertEqual(main([
                         "--config", str(config_path), "inspect-archive", "sampleapp",
                         "--bundle", "Sample Backup.zip", "--verbose", "--json",
@@ -153,7 +153,7 @@ APP = App(
                 })
             finally:
                 apps.__path__.remove(str(root))
-                sys.modules.pop("lib.localbackup.apps.sampleapp", None)
+                sys.modules.pop("app.apps.sampleapp", None)
                 importlib.invalidate_caches()
 
     def test_module_cannot_claim_core_commands_or_flags(self):
@@ -297,7 +297,7 @@ APP = App(
                     code = main(["--config", str(config_path), *args, "--json"])
                 return code, output.getvalue()
 
-            with patch.object(Path, "home", return_value=home), patch("lib.localbackup.common.subprocess.run") as process:
+            with patch.object(Path, "home", return_value=home), patch("app.common.subprocess.run") as process:
                 code, failure = invoke("now", "firefox")
                 self.assertEqual(code, 1)
                 self.assertIn("Set firefox.profiles", failure)
@@ -368,7 +368,7 @@ APP = App(
                     archive.writestr(member, "example")
             output = StringIO()
             args = ["--config", str(settings), "restore", "alfred"]
-            with redirect_stdout(output), patch("lib.localbackup.cli.app_lock", return_value=nullcontext()):
+            with redirect_stdout(output), patch("app.cli.app_lock", return_value=nullcontext()):
                 self.assertEqual(main([*args, "--preferences", "Backup 1.zip", "--workflow-data", "Backup 1.zip", "--json"]), 0)
                 for path, _ in sources:
                     self.assertIn(str(path), output.getvalue())
@@ -442,8 +442,8 @@ APP = App(
             )
             with (
                 patch("pathlib.Path.home", return_value=home),
-                patch("lib.localbackup.scheduler._loaded", side_effect=[False, True, True]),
-                patch("lib.localbackup.scheduler._launchctl") as launchctl,
+                patch("app.scheduler._loaded", side_effect=[False, True, True]),
+                patch("app.scheduler._launchctl") as launchctl,
             ):
                 started = scheduler.start("bartender", settings, launcher, config_path)
                 path = scheduler.plist_path("bartender", home)
