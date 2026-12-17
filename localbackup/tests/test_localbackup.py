@@ -412,6 +412,32 @@ APP = App(
                 self.assertEqual((firefox_data / "Profiles" / name / "settings").read_text(), f"original {name}")
             self.assertEqual(list(firefox_data.parent.iterdir()), [firefox_data])
 
+    def test_firefox_expands_output_tilde_before_checking_for_recursive_backup(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {"HOME": temporary}):
+            home = Path(temporary)
+            source = home / firefox.FIREFOX
+            profile = source / "Profiles/test"
+            profile.mkdir(parents=True)
+            (profile / "settings").write_text("synthetic settings")
+            (source / "profiles.ini").write_text(
+                "[Profile0]\nName=Test\nIsRelative=1\nPath=Profiles/test\n"
+            )
+            settings = home / "config.toml"
+            settings.write_text('[firefox]\nprofiles = ["Test"]\n')
+            command = ["--config", str(settings), "now", "firefox", "--output-dir"]
+            with patch.object(firefox, "_require_closed"), redirect_stdout(StringIO()) as output:
+                code = main([*command, f"~/{firefox.FIREFOX}/nested", "--json"])
+                self.assertEqual(code, 1, output.getvalue())
+                self.assertIn("must be stored outside", output.getvalue())
+                self.assertFalse((source / "nested").exists())
+                output.truncate(0)
+                output.seek(0)
+                code = main([*command, "~/standalone-archives", "--json"])
+            self.assertEqual(code, 0, output.getvalue())
+            archive = Path(json.loads(output.getvalue())["results"][0]["archives"][0]["path"])
+            self.assertEqual(archive.parent, home / "standalone-archives")
+            self.assertTrue(archive.is_file())
+
     def test_restore_resolves_each_relative_archive_from_its_configured_folder(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-restore-paths-") as temporary:
             root = Path(temporary)
@@ -427,7 +453,11 @@ APP = App(
                     archive.writestr(member, "example")
             output = StringIO()
             args = ["--config", str(settings), "restore", "alfred"]
-            with redirect_stdout(output), patch("app.cli.app_lock", return_value=nullcontext()):
+            with (
+                patch.object(Path, "home", return_value=root),
+                patch("app.cli.app_lock", return_value=nullcontext()),
+                redirect_stdout(output),
+            ):
                 self.assertEqual(main([*args, "--preferences", "Backup 1.zip", "--workflow-data", "Backup 1.zip", "--json"]), 0)
                 for path, _ in sources:
                     self.assertIn(str(path), output.getvalue())
@@ -470,6 +500,19 @@ APP = App(
             self.assertEqual(plist["ProgramArguments"][2:4], ["--config", str(path)])
             path.write_text(config.example() + "\n[unknown]\nkeep = 1\n")
             with self.assertRaises(BackupError):
+                config.load(path)
+
+    def test_config_distinguishes_an_absent_file_from_a_dangling_symlink(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {"HOME": temporary}):
+            path = config.default_path()
+            path.parent.mkdir(parents=True)
+            self.assertIn("alfred", config.load())
+            destination = Path(temporary) / "missing.toml"
+            path.symlink_to(destination)
+            with self.assertRaisesRegex(BackupError, "Configuration must be a regular file"):
+                config.load()
+            destination.write_text("[alfred]\nkeep = 5\n")
+            with self.assertRaisesRegex(BackupError, "Configuration must be a regular file"):
                 config.load(path)
 
     def test_single_root_moves_both_app_archives_and_rejects_escape(self):
@@ -577,7 +620,7 @@ APP = App(
                 link.create_system = 3
                 link.external_attr = (stat.S_IFLNK | 0o777) << 16
                 archive.writestr(link, "/opt/homebrew/bin/python3")
-            settings = config.load()["alfred"]
+            settings = config.load(home / "config.toml")["alfred"]
             with patch.object(alfred, "process_running", return_value=False):
                 preview = alfred.restore_alfred(settings, preferences=archive_path, workflow_data=None, apply=False, home=home)
                 self.assertFalse(preview["apply"])
@@ -696,9 +739,10 @@ APP = App(
                 zip_file.writestr("Alfred.alfredpreferences/../../outside", "x")
             with self.assertRaisesRegex(ValueError, "Unsafe archive path"):
                 archive.validate_zip(archive_path, alfred.PREFERENCES_ROOT)
-            with self.assertRaises(BackupError):
+            settings = config.load(home / "config.toml")["alfred"]
+            with self.assertRaisesRegex(BackupError, "Unsafe archive path"):
                 alfred.restore_alfred(
-                    config.load()["alfred"], preferences=archive_path,
+                    settings, preferences=archive_path,
                     workflow_data=None, apply=False, home=home,
                 )
             self.assertFalse((home / "outside").exists())
@@ -828,6 +872,80 @@ APP = App(
             with closing(sqlite3.connect(Path(result["previous_copy"]) / "default.store")) as database:
                 self.assertEqual(database.execute("SELECT value FROM layout").fetchone()[0], "old")
             self.assertEqual(defaults.call_count, 2)
+
+    def test_bartender_restore_recovers_preferences_and_store_after_interruption(self):
+        replace = os.replace
+        cases = (
+            (False, True, False),
+            (True, True, False),
+            (True, False, False),
+            (True, True, True),
+        )
+        for published, had_store, defaults_fail in cases:
+            with (
+                self.subTest(published=published, had_store=had_store, defaults_fail=defaults_fail),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                home = Path(temporary)
+                directory = home / "Library/Group Containers" / bartender.GROUP_CONTAINER / "Library/Application Support"
+                directory.mkdir(parents=True)
+                target = directory / "default.store"
+                originals = {name: name.encode() for name in ("default.store", "default.store-wal", "default.store-shm")}
+                if had_store:
+                    for name, data in originals.items():
+                        (directory / name).write_bytes(data)
+                database_path = home / "settings.db"
+                with closing(sqlite3.connect(database_path)) as database:
+                    database.execute("CREATE TABLE layout (value TEXT)")
+                old_preferences = plistlib.dumps({"Layout": "old"})
+                new_preferences = plistlib.dumps({"Layout": "new"})
+                archive_path = home / "bartender.zip"
+                with ZipFile(archive_path, "w") as archive:
+                    archive.writestr(f"{bartender.ARCHIVE_ROOT}/{bartender.PREFERENCES_MEMBER}", new_preferences)
+                    archive.write(database_path, f"{bartender.ARCHIVE_ROOT}/{bartender.DATABASE_MEMBER}")
+
+                current_preferences = old_preferences
+                interrupted = False
+
+                def fake_defaults(argv, **kwargs):
+                    nonlocal current_preferences
+                    if argv[1] == "export":
+                        return subprocess.CompletedProcess(argv, 0, stdout=current_preferences)
+                    preferences = Path(argv[-1]).read_bytes()
+                    if preferences == old_preferences and defaults_fail:
+                        raise subprocess.CalledProcessError(1, argv)
+                    current_preferences = preferences
+                    return subprocess.CompletedProcess(argv, 0)
+
+                def interrupt_publish(source, destination):
+                    nonlocal interrupted
+                    if destination == target and not interrupted:
+                        interrupted = True
+                        if published:
+                            replace(source, destination)
+                        raise KeyboardInterrupt
+                    replace(source, destination)
+
+                settings = config.AppConfig(home / "backups", 12, config.Schedule("off", "03:00", "monday"))
+                with (
+                    patch.object(bartender, "process_running", return_value=False),
+                    patch.object(bartender.subprocess, "run", side_effect=fake_defaults),
+                    patch.object(bartender.os, "replace", side_effect=interrupt_publish),
+                    self.assertRaises(BaseException) as failure,
+                ):
+                    bartender.restore_bartender(settings, archive=archive_path, apply=True, home=home)
+                saved, = (settings.output_dir / "pre-restore").iterdir()
+                self.assertEqual((saved / "preferences.plist").read_bytes(), old_preferences)
+                self.assertEqual(current_preferences, new_preferences if defaults_fail else old_preferences)
+                if defaults_fail:
+                    self.assertIsInstance(failure.exception, BackupError)
+                    self.assertIn(str(saved), str(failure.exception))
+                else:
+                    self.assertIsInstance(failure.exception, KeyboardInterrupt)
+                self.assertEqual({path.name for path in directory.iterdir()}, set(originals) if had_store else set())
+                if had_store:
+                    for name, data in originals.items():
+                        self.assertEqual((directory / name).read_bytes(), data)
 
 
 if __name__ == "__main__":

@@ -93,8 +93,10 @@ def load(path: Path | None = None) -> dict[str, AppConfig]:
 
     apps = discover()
     path = (path or default_path()).expanduser()
+    if path.is_symlink():
+        raise BackupError(f"Configuration must be a regular file: {path}")
     if path.exists():
-        if not path.is_file() or path.is_symlink():
+        if not path.is_file():
             raise BackupError(f"Configuration must be a regular file: {path}")
         try:
             raw = tomllib.loads(path.read_text(encoding="utf-8"))

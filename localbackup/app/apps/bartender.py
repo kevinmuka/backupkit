@@ -142,6 +142,28 @@ def _run_backup(settings, args):
     )
 
 
+def _rollback_restore(store_files: tuple[Path, ...], safety: Path, staging: Path) -> list[str]:
+    failures = []
+    try:
+        subprocess.run(
+            ["/usr/bin/defaults", "import", DOMAIN, str(safety / "preferences.plist")], check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        failures.append(f"preferences: {error}")
+    for path in store_files:
+        saved = safety / path.name
+        try:
+            if saved.exists():
+                replacement = staging / f"previous-{path.name}"
+                shutil.copy2(saved, replacement)
+                os.replace(replacement, path)
+            else:
+                path.unlink(missing_ok=True)
+        except OSError as error:
+            failures.append(f"{path.name}: {error}")
+    return failures
+
+
 def restore_bartender(
     config: AppConfig, *, archive: Path, apply: bool, home: Path | None = None,
 ) -> dict[str, object]:
@@ -166,8 +188,11 @@ def restore_bartender(
         if not isinstance(plistlib.loads(preferences), dict):
             raise BackupError("Bartender preferences are invalid")
         database_bytes = contents.read(members[DATABASE_MEMBER])
-    with tempfile.TemporaryDirectory(prefix="localbackup-bartender-restore-") as temporary:
-        staged = Path(temporary) / "default.store"
+    with tempfile.TemporaryDirectory(
+        prefix=".localbackup-bartender-restore-", dir=target.parent if apply else None,
+    ) as temporary:
+        staging = Path(temporary)
+        staged = staging / "default.store"
         staged.write_bytes(database_bytes)
         uri = "file:" + quote(str(staged), safe="/") + "?mode=ro"
         progress.phase("Verifying SQLite settings")
@@ -186,31 +211,28 @@ def restore_bartender(
             ["/usr/bin/defaults", "export", DOMAIN, "-"], capture_output=True, check=True,
         ).stdout
         (safety / "preferences.plist").write_bytes(previous_preferences)
-        for name in ("default.store", "default.store-wal", "default.store-shm"):
-            existing = target.with_name(name)
+        sidecars = (target.with_name("default.store-wal"), target.with_name("default.store-shm"))
+        store_files = (target, *sidecars)
+        for existing in store_files:
             if existing.exists():
-                shutil.copy2(existing, safety / name)
-        staged_preferences = Path(temporary) / "preferences.plist"
+                shutil.copy2(existing, safety / existing.name)
+        staged_preferences = staging / "preferences.plist"
         staged_preferences.write_bytes(preferences)
-        descriptor, replacement_name = tempfile.mkstemp(prefix=".default.store.localbackup-", dir=target.parent)
-        os.close(descriptor)
-        replacement = Path(replacement_name)
         try:
             progress.phase("Applying restored settings")
             subprocess.run(["/usr/bin/defaults", "import", DOMAIN, str(staged_preferences)], check=True)
-            shutil.copy2(staged, replacement)
-            for suffix in ("-wal", "-shm"):
-                target.with_name("default.store" + suffix).unlink(missing_ok=True)
-            os.replace(replacement, target)
-        except Exception:
-            subprocess.run(["/usr/bin/defaults", "import", DOMAIN, str(safety / "preferences.plist")], check=False)
-            for name in ("default.store", "default.store-wal", "default.store-shm"):
-                saved = safety / name
-                if saved.exists():
-                    shutil.copy2(saved, target.with_name(name))
+            for path in sidecars:
+                path.unlink(missing_ok=True)
+            os.replace(staged, target)
+        except BaseException as error:
+            failures = _rollback_restore(store_files, safety, staging)
+            if failures:
+                cause = str(error) or type(error).__name__
+                raise BackupError(
+                    f"Bartender restore failed ({cause}). Rollback incomplete: {'; '.join(failures)}. "
+                    f"Previous settings are saved at {safety}"
+                ) from error
             raise
-        finally:
-            replacement.unlink(missing_ok=True)
         plan["previous_copy"] = str(safety)
         return plan
 

@@ -125,7 +125,7 @@ def backup(settings, args):
         selected = {name: profiles[name] for name in names}
         selection_id = sha256(json.dumps(sorted(selected)).encode()).hexdigest()[:12]
         prefix = f"{PREFIX}Selected {selection_id} "
-    destination = args.output_dir or settings.output_dir
+    destination = (args.output_dir or settings.output_dir).expanduser()
     if destination.is_symlink() or destination.resolve().is_relative_to(source.resolve()):
         raise BackupError("Firefox archives must be stored outside the Firefox data directory")
     keep = settings.keep if args.keep is None else args.keep
