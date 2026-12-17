@@ -47,6 +47,23 @@ class AlfredWorkflowBridgeTests(unittest.TestCase):
             self.assertEqual((current / "localbackup_bridge.py").read_text(), "new")
             self.assertFalse((current / "old-script.py").exists())
 
+    def test_archive_menu_abbreviates_only_paths_under_home(self):
+        home = Path("/Users/example")
+        own = home / "archives/Alfred Backup One.zip"
+        outside = home.with_name("example-other") / "Alfred Backup Two.zip"
+        result = {"results": [{"archives": [
+            {"kind": "preferences", "path": str(own)},
+            {"kind": "preferences", "path": str(outside)},
+        ]}]}
+        output = StringIO()
+        with patch.object(Path, "home", return_value=home), patch.object(bridge, "call", return_value=result):
+            with redirect_stdout(output):
+                bridge.archives()
+        items = json.loads(output.getvalue())["items"]
+        self.assertEqual(items[0]["subtitle"], "~/archives/Alfred Backup One.zip")
+        self.assertEqual(items[1]["subtitle"], str(outside))
+        self.assertEqual([item["arg"] for item in items], [str(own), str(outside)])
+
 
 class AlfredWorkflowInstallerTests(unittest.TestCase):
     def unconverted_graph(self):
@@ -90,12 +107,16 @@ class AlfredWorkflowInstallerTests(unittest.TestCase):
             }
             for name, content in files.items():
                 (workflow / name).write_bytes(content)
+            (workflow / "notifier-link").symlink_to("notificator")
+            (workflow / "dangling-link").symlink_to("missing-script")
             (workflow / "localbackup_bridge.py").write_text("old bridge")
             with patch("integrations.alfred.install_alfred_workflow.tempfile.mkdtemp", return_value=str(backup_root)):
                 saved = install(workflow)
             for name, content in files.items():
                 self.assertEqual((workflow / name).read_bytes(), content)
             self.assertEqual((saved / "localbackup_bridge.py").read_text(), "old bridge")
+            self.assertEqual((saved / "notifier-link").readlink(), Path("notificator"))
+            self.assertEqual((saved / "dangling-link").readlink(), Path("missing-script"))
             self.assertIn(b"def main()", (workflow / "localbackup_bridge.py").read_bytes())
 
 

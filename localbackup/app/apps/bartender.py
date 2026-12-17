@@ -18,7 +18,7 @@ from .. import progress
 from ..archive import validate_zip, validated_entries
 from ..common import BackupError, archive_path, process_running, prune, restricted_directory, sqlite_snapshot
 from ..config import AppConfig, default_output_dir
-from ..restore import validate_archive_path
+from ..restore import open_restore_zip, validate_archive_path
 from ._api import App, Option
 
 
@@ -99,7 +99,6 @@ def backup(
     if not isinstance(plistlib.loads(preferences_bytes), dict):
         raise BackupError("Bartender preferences export is invalid")
 
-    os.umask(0o077)
     output_dir = restricted_directory(
         output_dir or default_output_dir("bartender", home)
     )
@@ -175,14 +174,11 @@ def restore_bartender(
     if apply and process_running("Bartender", "Bartender 7"):
         raise BackupError("Quit Bartender and its Settings window before restoring")
     progress.phase("Checking settings ZIP")
-    with ZipFile(source) as contents:
-        try:
-            entries = validated_entries(
-                contents, ARCHIVE_ROOT, allow_symlinks=False,
-                required_files=(PREFERENCES_MEMBER, DATABASE_MEMBER),
-            )
-        except ValueError as error:
-            raise BackupError(str(error)) from error
+    with open_restore_zip(source) as contents:
+        entries = validated_entries(
+            contents, ARCHIVE_ROOT, allow_symlinks=False,
+            required_files=(PREFERENCES_MEMBER, DATABASE_MEMBER),
+        )
         members = {entry.path.as_posix(): entry.info for entry in entries}
         preferences = contents.read(members[PREFERENCES_MEMBER])
         if not isinstance(plistlib.loads(preferences), dict):

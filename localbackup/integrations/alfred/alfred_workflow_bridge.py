@@ -103,13 +103,14 @@ def status() -> None:
 def archives() -> None:
     entries = first_result(call("archives", "alfred")).get("archives", [])
     items = []
+    home = Path.home()
     for entry in entries:
         if entry.get("kind") != "preferences":
             continue
         path = Path(entry["path"])
         items.append({
             "title": path.stem.removeprefix("Alfred Backup "),
-            "subtitle": str(path).replace(str(Path.home()), "~", 1),
+            "subtitle": str(Path("~") / path.relative_to(home)) if path.is_relative_to(home) else str(path),
             "type": "file",
             "arg": str(path),
         })

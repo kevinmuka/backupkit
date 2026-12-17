@@ -150,7 +150,7 @@ def install(workflow: Path) -> Path:
         prefs = {key: value for key, value in prefs.items() if key in {"backup_keyword", "confirm_restore"}}
     backup_root = Path(tempfile.mkdtemp(prefix="alfred-workflow-before-localbackup-"))
     backup = backup_root / workflow.name
-    shutil.copytree(workflow, backup)
+    shutil.copytree(workflow, backup, symlinks=True)
     if patched is None:
         # Refresh the adapter without changing the workflow graph or preferences.
         shutil.copy2(source, bridge_path)

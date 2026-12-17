@@ -86,6 +86,7 @@ print -r -- '__READY__'
                 ("now --h", "now --help"),
                 ("now alf", "now alfred"),
                 ("now alfred --k", "now alfred --keep="),
+                ("now alfred --out", "now alfred --output-dir="),
                 ("run alfred --j", "run alfred --json"),
                 ("now all --j", "now all --json"),
                 ("now all --ou", "now all --ou"),

@@ -23,7 +23,7 @@ from zipfile import ZipFile, ZipInfo
 from app import apps, archive, config, restore, scheduler
 from app.apps import alfred, bartender, firefox
 from app.apps._api import Command, Option
-from app.common import BackupError
+from app.common import BackupError, prune
 from app.cli import _backup_args, completion_spec, main, parser
 
 
@@ -206,7 +206,23 @@ APP = App(
                             "latest",
                         )
             self.assertEqual(stat.S_IMODE(Path(second[1]["path"]).stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(Path(second[0]["path"]).stat().st_mode), 0o600)
             self.assertNotEqual(first[0]["path"], second[0]["path"])
+
+    def test_alfred_reports_ditto_failure_and_cleans_up_staging(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            base = home / "Library/Application Support/Alfred"
+            (base / alfred.PREFERENCES_ROOT).mkdir(parents=True)
+            (base / "Workflow Data").mkdir()
+            destination = home / "archives/preferences"
+            failure = subprocess.CompletedProcess([], 1, stderr="Could not compress preferences")
+            with patch.object(alfred.subprocess, "run", return_value=failure) as ditto:
+                with self.assertRaisesRegex(BackupError, "Could not compress preferences"):
+                    alfred.backup(home=home, preferences_dir=destination, machine="Test-Mac")
+            self.assertTrue(ditto.call_args.kwargs["capture_output"])
+            self.assertEqual(list(destination.iterdir()), [])
+            self.assertEqual(list((destination.parent / "workflow-data").iterdir()), [])
 
     def test_bartender_archive_contains_importable_preferences_and_database(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-test-") as temporary:
@@ -231,6 +247,7 @@ APP = App(
                 preferences_bytes=plistlib.dumps({"Layout": "Compact"}),
             )
             self.assertEqual(len(archives), 1)
+            self.assertEqual(stat.S_IMODE(Path(archives[0]["path"]).stat().st_mode), 0o600)
             with ZipFile(archives[0]["path"]) as archive:
                 self.assertIsNone(archive.testzip())
                 root = "Bartender 7 Backup/"
@@ -521,6 +538,14 @@ APP = App(
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as invalid:
             parser().parse_args(["now", "bartender", "--preferences-source", "/tmp/prefs"])
         self.assertEqual(invalid.exception.code, 2)
+
+    def test_alfred_output_dir_help_describes_the_sibling_archive_directory(self):
+        output = StringIO()
+        with redirect_stdout(output), self.assertRaises(SystemExit) as exit_help:
+            parser().parse_args(["now", "alfred", "--help"])
+        self.assertEqual(exit_help.exception.code, 0)
+        self.assertIn("adjacent workflow-data directory", " ".join(output.getvalue().split()))
+        self.assertIn(f"output-dir\talfred\t{alfred.APP.output_dir_help}", completion_spec())
 
     def test_toml_schedule_validation_and_launch_agent_calendar(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-config-") as temporary:
@@ -902,6 +927,24 @@ APP = App(
             self.assertEqual((destination / "folder/file").read_text(), "settings")
             self.assertEqual(list(destination.iterdir()), [destination / "folder"])
 
+    def test_validation_and_restore_report_an_invalid_zip_consistently(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            source = home / "not-a-zip.zip"
+            source.write_bytes(b"not a ZIP archive")
+            with self.assertRaises(ValueError) as validation:
+                archive.validate_zip(source, "Settings")
+            with self.assertRaises(BackupError) as extraction:
+                restore.extract_zip_tree(source, home / "extract", "Settings")
+            target = home / "Library/Group Containers" / bartender.GROUP_CONTAINER / "Library/Application Support"
+            target.mkdir(parents=True)
+            settings = config.AppConfig(home / "archives", 12, config.Schedule("off", "03:15", "monday"))
+            with self.assertRaises(BackupError) as bartender_restore:
+                bartender.restore_bartender(settings, archive=source, apply=False, home=home)
+            self.assertEqual(str(extraction.exception), str(validation.exception))
+            self.assertEqual(str(bartender_restore.exception), str(validation.exception))
+            self.assertFalse((home / "extract").exists())
+
     def test_old_tgz_archives_are_not_listed_or_restored(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-archive-") as temporary:
             home = Path(temporary)
@@ -940,6 +983,25 @@ APP = App(
                     self.assertLess(listed[0]["modified"], listed[1]["modified"])
             finally:
                 time.tzset()
+
+    def test_retention_uses_the_archive_list_order_and_leaves_symlinks_alone(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            newest = directory / f"{bartender.ARCHIVE_PREFIX}Z.zip"
+            first = directory / f"{bartender.ARCHIVE_PREFIX}A.zip"
+            second = directory / f"{bartender.ARCHIVE_PREFIX}B.zip"
+            link = directory / f"{bartender.ARCHIVE_PREFIX}Link.zip"
+            stamp = 1_767_225_600_000_000_000
+            for path, modified in ((second, stamp), (first, stamp), (newest, stamp + 1)):
+                path.touch()
+                os.utime(path, ns=(modified, modified))
+            link.symlink_to(newest)
+            settings = config.AppConfig(directory, 2, config.Schedule("off", "03:15", "monday"))
+            listed = restore.archives(bartender.APP, settings)
+            self.assertEqual([entry["path"] for entry in listed], [str(newest), str(first), str(second)])
+            prune(directory, bartender.ARCHIVE_PREFIX, ".zip", settings.keep)
+            self.assertEqual(set(directory.iterdir()), {newest, first, link})
+            self.assertTrue(link.is_symlink())
 
     def test_bartender_restore_applies_database_and_keeps_previous_copy(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-restore-") as temporary:

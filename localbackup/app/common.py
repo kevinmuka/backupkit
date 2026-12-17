@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import closing
 from contextlib import contextmanager
 from datetime import datetime
@@ -10,6 +11,7 @@ import os
 import fcntl
 import socket
 import sqlite3
+import stat
 import subprocess
 import time
 from urllib.parse import quote
@@ -68,16 +70,25 @@ def archive_path(directory: Path, prefix: str, suffix: str, now: datetime) -> Pa
     return path
 
 
+def iter_archive_files(directory: Path, prefix: str, suffix: str) -> Iterator[tuple[Path, os.stat_result]]:
+    """Yield matching regular files with their metadata, skipping symbolic links."""
+    for path in directory.glob(f"{prefix}*{suffix}"):
+        try:
+            metadata = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(metadata.st_mode):
+            yield path, metadata
+
+
 def prune(directory: Path, prefix: str, suffix: str, keep: int) -> None:
     if keep < 1:
         raise BackupError("The retention count must be at least 1")
     archives = sorted(
-        (p for p in directory.glob(f"{prefix}*{suffix}") if p.is_file()),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
+        iter_archive_files(directory, prefix, suffix), key=lambda item: (-item[1].st_mtime_ns, item[0]),
     )
-    for old in archives[keep:]:
-        old.unlink()
+    for old, _ in archives[keep:]:
+        old.unlink(missing_ok=True)
 
 
 def local_host_name() -> str:

@@ -200,10 +200,12 @@ if Firefox registers a profile outside its standard data directory.
 
 The default destination is `~/.backups/apps/customization/firefox/`. List saved
 archives with `localbackup archives firefox`, or press Tab after `--archive`.
-Use an existing filename from that list:
+Use an existing filename from that list. Full backups begin with
+`Firefox Profile All`. Selected-profile backups begin with
+`Firefox Profile Selected` followed by a selection identifier.
 
 ```sh
-localbackup restore firefox --archive "Firefox Profile YYYY.MM.DD at HH.MM.SS.zip"
+localbackup restore firefox --archive "Firefox Profile All YYYY.MM.DD at HH.MM.SS.zip"
 ```
 
 The preview validates the ZIP without replacing the profiles. To apply, quit
@@ -259,9 +261,10 @@ beside its preferences folder, under
 `apps/customization/alfred/workflow-data`. The example retains the existing
 archive locations. Changing this root does not update
 macbackup's separate path policy; confirm that the new root is selected and
-classified as intended before a cloud transfer. `--output-dir` is a one-run
-override for a single app; it does not change the TOML or the automatic
-schedule.
+classified as intended before a cloud transfer. `--output-dir` overrides
+one run for a single app. Alfred writes its preferences ZIP to the specified
+directory and its Workflow Data ZIP to the `workflow-data` sibling directory.
+The TOML and automatic schedule remain in effect for subsequent runs.
 
 An app module may declare additional TOML keys. Put them in that app's table,
 not in `[storage]`; the module validates them. Existing config files do not

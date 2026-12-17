@@ -2,7 +2,7 @@
 
 # Read app metadata locally. Only archive value completion loads configuration.
 local curcontext="$curcontext" context state state_descr line
-local -A opt_args custom_commands custom_command_apps
+local -A opt_args custom_commands custom_command_apps output_dir_help
 local -a command_choices app_names app_specs fields
 local completion_launcher="${LOCALBACKUP_COMPLETION_LAUNCHER:-}"
 if [[ ! -x "$completion_launcher" ]]; then
@@ -39,6 +39,7 @@ for record in "${app_specs[@]}"; do
   IFS=$'\t' read -rA fields <<< "$record"
   case "$fields[1]" in
     app) app_names+=("$fields[2]") ;;
+    output-dir) output_dir_help[${fields[2]}]="$fields[3]" ;;
     command)
       custom_command_apps[${fields[2]}/${fields[3]}]=1
       if [[ -z "${custom_commands[${fields[2]}]}" ]]; then
@@ -151,7 +152,10 @@ case "$state" in
           if [[ "$verb" != start ]]; then
             module_options+=('--keep=[versions to retain]:count:')
             if [[ "$selected_app" != all ]]; then
-              module_options+=('--output-dir=[archive directory for this run]:absolute folder:_localbackup_absolute_path -/')
+              local output_description="${output_dir_help[$selected_app]:-Archive directory for this run}"
+              output_description="${output_description//\\/\\\\}"
+              output_description="${output_description//\]/\\]}"
+              module_options+=("--output-dir=[$output_description]:absolute folder:_localbackup_absolute_path -/")
               _localbackup_module_options now
             fi
           fi

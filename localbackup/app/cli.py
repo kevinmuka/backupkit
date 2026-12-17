@@ -37,7 +37,7 @@ def parser() -> argparse.ArgumentParser:
             app_command = app_commands.add_parser(app, help=f"{app} local backup")
             if name in ("now", "run"):
                 if app != "all":
-                    app_command.add_argument("--output-dir", type=Path, help="Archive directory for this run")
+                    app_command.add_argument("--output-dir", type=Path, help=apps[app].output_dir_help)
                     for option in apps[app].now_options:
                         option.add_to(app_command)
                 app_command.add_argument("--keep", type=int, help="Archives to retain per type")
@@ -89,6 +89,7 @@ def completion_spec() -> str:
     rows = []
     for name, app in discover().items():
         rows.append(f"app\t{name}")
+        rows.append(f"output-dir\t{name}\t{_completion_description(app.output_dir_help)}")
         names_and_options = [("now", app.now_options), ("restore", app.restore_options)]
         for command in app.commands:
             description = _completion_description(command.help)

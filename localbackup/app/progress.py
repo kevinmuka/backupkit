@@ -136,9 +136,15 @@ def activity(label: str, *, enabled: bool):
     try:
         with discard_input() as descriptor:
             def animate() -> None:
+                input_fd = descriptor
                 while not stopped.wait(0.2):
-                    if descriptor is not None and select.select([descriptor], [], [], 0)[0]:
-                        os.read(descriptor, 4096)
+                    if input_fd is not None:
+                        try:
+                            if os.tcgetpgrp(input_fd) == os.getpgrp() and select.select([input_fd], [], [], 0)[0]:
+                                if not os.read(input_fd, 4096):
+                                    input_fd = None
+                        except OSError:
+                            input_fd = None
                     display.draw()
 
             worker = threading.Thread(target=animate, name="localbackup-progress", daemon=True)

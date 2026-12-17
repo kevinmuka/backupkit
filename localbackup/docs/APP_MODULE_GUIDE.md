@@ -47,11 +47,11 @@ from ._api import App, Option
 
 ROOT = "ExampleApp Backup"
 PREFIX = "ExampleApp Settings "
-DEFAULT_SOURCE = Path.home() / "Library/Application Support/ExampleApp"
+DEFAULT_SOURCE = Path("Library/Application Support/ExampleApp")
 
 
 def _source(settings, override=None):
-    return override or settings.options.get("source") or DEFAULT_SOURCE
+    return override or settings.options.get("source") or Path.home() / DEFAULT_SOURCE
 
 
 def backup(settings, args):
@@ -187,6 +187,9 @@ to `settings.options["source"]` from TOML and then `DEFAULT_SOURCE`. The
 example's `restore_options` adds `--archive PATH`; `restore(settings, args)`
 reads `args.archive`. A hyphenated name such as `--include-logs` becomes
 `args.include_logs`.
+
+Set `output_dir_help` if the shared `--output-dir` option needs an
+app-specific description. The CLI help and Zsh completion use the same text.
 
 Add more value flags to the relevant descriptor tuple, for example:
 
@@ -371,13 +374,13 @@ class ExampleAppTests(TestCase):
     def test_backup_preview_and_restore(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
-            source = root / "ExampleApp"
-            source.mkdir()
+            source = root / exampleapp.DEFAULT_SOURCE
+            source.mkdir(parents=True)
             (source / "settings.json").write_text('{"theme":"old"}')
             settings = AppConfig(
                 root / "archives", 2, Schedule("weekly", "03:30", "monday")
             )
-            with patch.object(exampleapp, "DEFAULT_SOURCE", source):
+            with patch.object(Path, "home", return_value=root):
                 archive = Path(exampleapp.backup(
                     settings, Namespace(source=None, output_dir=None, keep=None)
                 )[0]["path"])

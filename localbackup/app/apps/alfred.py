@@ -79,6 +79,12 @@ def _snapshot_databases(source: Path, snapshot: Path) -> None:
             replacement.unlink(missing_ok=True)
 
 
+def _ditto(*arguments: str) -> None:
+    result = subprocess.run(["/usr/bin/ditto", *arguments], capture_output=True, text=True)
+    if result.returncode:
+        raise BackupError(result.stderr.strip() or f"ditto failed with status {result.returncode}")
+
+
 def backup(
     *,
     home: Path | None = None,
@@ -101,7 +107,6 @@ def backup(
     if any(char in machine for char in ("/", "\\", "\x00")):
         raise BackupError("Invalid machine name")
 
-    os.umask(0o077)
     preferences_dir = restricted_directory(
         preferences_dir or default_output_dir("alfred", home)
     )
@@ -112,20 +117,15 @@ def backup(
     )
     data_file = archive_path(data_dir, DATA_PREFIX + machine + " ", ".zip", created)
 
-    pending_preferences: Path | None = None
-    pending_data: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            prefix=".alfred-preferences-", suffix=".pending", dir=preferences_dir,
-            delete=False,
-        ) as pending:
-            pending_preferences = Path(pending.name)
-        pending_preferences.unlink()
+    with (
+        tempfile.TemporaryDirectory(prefix=".alfred-preferences-", dir=preferences_dir) as preferences_pending,
+        tempfile.TemporaryDirectory(prefix=".alfred-workflow-data-", dir=data_dir) as data_pending,
+    ):
+        pending_preferences = Path(preferences_pending) / "archive.zip"
+        pending_data = Path(data_pending) / "archive.zip"
         progress.phase("Compressing preferences")
-        subprocess.run(
-            ["/usr/bin/ditto", "-c", "-k", "--keepParent", str(source), str(pending_preferences)],
-            check=True,
-        )
+        _ditto("-c", "-k", "--keepParent", str(source), str(pending_preferences))
+        pending_preferences.chmod(0o600)
         progress.phase("Verifying preferences ZIP")
         validate_zip(pending_preferences, PREFERENCES_ROOT)
 
@@ -134,21 +134,13 @@ def backup(
             stage.mkdir()
             copied_data = stage / "Workflow Data"
             progress.phase("Copying Workflow Data")
-            subprocess.run(["/usr/bin/ditto", str(workflow_data), str(copied_data)], check=True)
+            _ditto(str(workflow_data), str(copied_data))
             progress.phase("Preparing SQLite snapshots")
             _snapshot_databases(workflow_data, copied_data)
             (stage / "README.txt").write_text(_readme(created), encoding="utf-8")
-            with tempfile.NamedTemporaryFile(
-                prefix=".alfred-workflow-data-", suffix=".pending", dir=data_dir,
-                delete=False,
-            ) as pending:
-                pending_data = Path(pending.name)
-            pending_data.unlink()
             progress.phase("Compressing Workflow Data")
-            subprocess.run(
-                ["/usr/bin/ditto", "-c", "-k", "--keepParent", str(stage), str(pending_data)],
-                check=True,
-            )
+            _ditto("-c", "-k", "--keepParent", str(stage), str(pending_data))
+            pending_data.chmod(0o600)
         progress.phase("Verifying Workflow Data ZIP")
         with ZipFile(pending_data) as archive:
             entries = validated_entries(archive, DATA_ROOT, required_files=("README.txt",))
@@ -159,13 +151,7 @@ def backup(
             raise BackupError("Workflow Data ZIP is missing its data folder")
 
         os.replace(pending_preferences, preferences_file)
-        pending_preferences = None
         os.replace(pending_data, data_file)
-        pending_data = None
-    finally:
-        for pending in (pending_preferences, pending_data):
-            if pending is not None:
-                pending.unlink(missing_ok=True)
 
     progress.phase("Applying archive retention")
     prune(preferences_dir, PREFERENCES_PREFIX, ".zip", keep)
@@ -289,4 +275,7 @@ time = "03:00"       # 24-hour local time''',
     config_keys=("preferences_source",),
     parse_config=_parse_config,
     conflicting_agents={"legacy_alfred_loaded": "local.kevinmuka.alfred.backuppreferences"},
+    output_dir_help=(
+        "Preferences archive directory. Workflow Data goes in the adjacent workflow-data directory"
+    ),
 )

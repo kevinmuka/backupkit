@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 import os
 import shutil
-import stat
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from . import progress
 from .archive import validated_entries
 from .apps._api import App, Option
-from .common import BackupError
+from .common import BackupError, iter_archive_files
 from .config import AppConfig
 
 
@@ -27,14 +27,21 @@ def _parent(destination: Path, root: Path) -> None:
         cursor.mkdir(exist_ok=True)
 
 
+@contextmanager
+def open_restore_zip(source: Path) -> Iterator[ZipFile]:
+    """Report unreadable ZIP structure and invalid entries as restore errors."""
+    try:
+        with ZipFile(source) as archive:
+            yield archive
+    except (BadZipFile, ValueError) as error:
+        raise BackupError(str(error)) from error
+
+
 def extract_zip_tree(source: Path, destination: Path, root: str, *, allow_symlinks: bool = True) -> None:
     directory_modes = []
-    with ZipFile(source) as archive:
+    with open_restore_zip(source) as archive:
         progress.phase("Checking ZIP integrity")
-        try:
-            entries = validated_entries(archive, root, allow_symlinks=allow_symlinks)
-        except ValueError as error:
-            raise BackupError(str(error)) from error
+        entries = validated_entries(archive, root, allow_symlinks=allow_symlinks)
         destination.mkdir()
         extraction = progress.phase("Extracting ZIP entries", len(entries))
         for index, entry in enumerate(entries):
@@ -95,23 +102,16 @@ def archive_argument(app: App, settings: AppConfig, option: Option, value: Path)
 
 
 def archives(app: App, config: AppConfig) -> list[dict[str, str]]:
-    sources = app.archive_sources(config)
-    matches = []
-    for kind, directory, prefix, suffix in sources:
-        if not directory.is_dir():
-            continue
-        for path in directory.glob(f"{prefix}*{suffix}"):
-            try:
-                metadata = path.lstat()
-            except FileNotFoundError:
-                continue
-            if stat.S_ISREG(metadata.st_mode):
-                matches.append((metadata, path, kind))
+    matches = [
+        (path, metadata, kind)
+        for kind, directory, prefix, suffix in app.archive_sources(config)
+        for path, metadata in iter_archive_files(directory, prefix, suffix)
+    ]
     # Sort before formatting local times, which can repeat when DST ends.
-    matches.sort(key=lambda item: (-item[0].st_mtime_ns, item[1]))
+    matches.sort(key=lambda item: (-item[1].st_mtime_ns, item[0]))
     return [
         {"kind": kind, "path": str(path), "modified": datetime.fromtimestamp(metadata.st_mtime).isoformat()}
-        for metadata, path, kind in matches
+        for path, metadata, kind in matches
     ]
 
 

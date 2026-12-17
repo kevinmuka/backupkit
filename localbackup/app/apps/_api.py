@@ -77,6 +77,7 @@ class App:
     )
     conflicting_agents: dict[str, str] = field(default_factory=dict)
     commands: tuple[Command, ...] = ()
+    output_dir_help: str = "Archive directory for this run"
 
     def __post_init__(self) -> None:
         names = [command.name for command in self.commands]

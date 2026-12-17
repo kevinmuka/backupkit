@@ -7,7 +7,7 @@ import argparse
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 import stat
-from zipfile import ZipFile, ZipInfo, is_zipfile
+from zipfile import BadZipFile, ZipFile, ZipInfo
 
 
 @dataclass(frozen=True)
@@ -84,10 +84,11 @@ def validate_zip(
     required_files: tuple[str, ...] = (),
 ) -> None:
     """Validate an archive without extracting it."""
-    if not is_zipfile(path):
-        raise ValueError("Not a ZIP archive")
-    with ZipFile(path) as archive:
-        validated_entries(archive, root, allow_symlinks=allow_symlinks, required_files=required_files)
+    try:
+        with ZipFile(path) as archive:
+            validated_entries(archive, root, allow_symlinks=allow_symlinks, required_files=required_files)
+    except BadZipFile as error:
+        raise ValueError(str(error)) from error
 
 
 def main():
