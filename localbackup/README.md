@@ -275,13 +275,14 @@ weekly schedules. The clock uses local time in 24-hour `HH:MM` form.
 preferences location. Unknown settings and invalid values fail before any
 backup or schedule change.
 
-`localbackup start APP` creates a backup immediately, then installs or updates
-that app's user LaunchAgent. It refuses to start when `frequency = "off"` or
-a declared conflicting agent is loaded. Use `all` to start every discovered
-app. A later configuration change needs another `start` to update the loaded
-agent; changing `frequency` to `off` in TOML does **not** unload an agent that
-is already running. Use `stop APP` for that. `localbackup now APP` creates
-one backup without changing any schedule. `localbackup stop APP` unloads and
+`localbackup start APP` checks the schedule and any existing LaunchAgent plist
+before it creates a backup, then installs or updates that app's user agent.
+It refuses to start when `frequency = "off"` or a declared conflicting agent
+is loaded. Use `all` to start every discovered app. A later configuration
+change needs another `start` to update the loaded agent. To disable a loaded
+agent, run `stop APP`. Setting `frequency` to `off` only changes the
+configuration. `localbackup now APP` creates one backup without changing the
+schedule. `localbackup stop APP` unloads and
 removes the app's localbackup LaunchAgent and keeps its archives. `stop`
 requires an app name or the explicit target `all`. A bare `status` or
 `archives` shows results for all apps. `status` reports

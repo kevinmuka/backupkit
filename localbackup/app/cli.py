@@ -203,10 +203,10 @@ def _execute(args: argparse.Namespace, launcher: Path) -> dict[str, object]:
         try:
             with progress.activity(f"{app}{count} · {action}", enabled=interactive):
                 if args.command in ("now", "run", "start"):
-                    if args.command == "start":
-                        progress.phase("Checking schedule")
-                        scheduler.preflight(app, settings[app], launcher, path)
                     with app_lock(app):
+                        if args.command == "start":
+                            progress.phase("Checking schedule")
+                            scheduler.preflight(app, settings[app], launcher, path)
                         progress.phase("Creating archives")
                         archives = apps[app].backup(settings[app], _backup_args(args, app))
                         entry: dict[str, object] = {"app": app, "archives": archives}

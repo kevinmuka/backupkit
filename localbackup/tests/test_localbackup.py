@@ -1,6 +1,7 @@
 """Recovery-format checks using disposable Alfred and Bartender data."""
 
 from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
+from dataclasses import replace
 from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
@@ -15,7 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import warnings
 from zipfile import ZipFile, ZipInfo
 
@@ -556,6 +557,44 @@ APP = App(
                 self.assertFalse(stopped["loaded"])
                 self.assertFalse(path.exists())
                 self.assertEqual(launchctl.call_count, 2)
+
+    def test_start_rejects_an_invalid_existing_agent_before_backup(self):
+        cases = (
+            ("symlink", "must not be a symbolic link"),
+            ("damaged", "Could not read existing LaunchAgent"),
+            ("foreign", "Refusing to replace a different LaunchAgent"),
+            ("directory", "LaunchAgent must be a regular file"),
+            ("loaded without plist", "Loaded LaunchAgent has no plist to recover"),
+        )
+        for invalid, message in cases:
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as temporary:
+                home = Path(temporary)
+                launcher = home / "localbackup"
+                launcher.touch()
+                path = scheduler.plist_path("bartender", home)
+                path.parent.mkdir(parents=True)
+                if invalid == "symlink":
+                    path.symlink_to(home / "missing.plist")
+                elif invalid == "damaged":
+                    path.write_bytes(b'<?xml version="1.0"?><plist><dict>')
+                elif invalid == "foreign":
+                    path.write_bytes(plistlib.dumps({"Label": "com.example.other-job"}))
+                elif invalid == "directory":
+                    path.mkdir()
+                backup = Mock(return_value=[])
+                app = replace(bartender.APP, backup=backup)
+                with (
+                    patch.dict(os.environ, {"HOME": temporary}),
+                    patch("app.cli.discover", return_value={app.name: app}),
+                    patch.object(scheduler, "_loaded", return_value=invalid == "loaded without plist"),
+                    patch.object(scheduler, "_launchctl") as launchctl,
+                    redirect_stdout(StringIO()) as output,
+                ):
+                    code = main(["start", app.name, "--json"], launcher=launcher)
+                self.assertEqual(code, 1, output.getvalue())
+                backup.assert_not_called()
+                launchctl.assert_not_called()
+                self.assertIn(message, json.loads(output.getvalue())["errors"][0]["message"])
 
     def test_failed_schedule_update_restores_previous_plist_and_loaded_agent(self):
         replace = os.replace

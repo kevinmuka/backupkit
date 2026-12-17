@@ -6,9 +6,11 @@ from pathlib import Path
 import os
 import plistlib
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+from xml.parsers.expat import ExpatError
 
 from .common import BackupError, restricted_directory
 from .config import AppConfig
@@ -75,7 +77,10 @@ def _matches_agent(actual: object, expected: dict[str, object] | None, launcher:
         return False
 
 
-def preflight(app: str, config: AppConfig, launcher: Path, config_path: Path) -> None:
+def preflight(
+    app: str, config: AppConfig, launcher: Path, config_path: Path,
+) -> tuple[dict[str, object], bytes | None, dict[str, object] | None, bool]:
+    """Check whether an agent can be installed and capture its rollback state."""
     from .apps import discover
 
     for name in discover()[app].conflicting_agents.values():
@@ -83,29 +88,38 @@ def preflight(app: str, config: AppConfig, launcher: Path, config_path: Path) ->
             raise BackupError(f"A conflicting schedule is loaded: {name}; stop it before enabling localbackup")
     if not launcher.is_file():
         raise BackupError(f"localbackup launcher is unavailable: {launcher}")
-    agent(app, config, launcher, config_path)
-
-
-def start(app: str, config: AppConfig, launcher: Path, config_path: Path) -> dict[str, object]:
-    preflight(app, config, launcher, config_path)
     expected = agent(app, config, launcher, config_path)
     path = plist_path(app)
-    if path.is_symlink():
-        raise BackupError(f"LaunchAgent path must not be a symbolic link: {path}")
-    old_bytes = path.read_bytes() if path.exists() else None
+    try:
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            raise BackupError(f"LaunchAgent path must not be a symbolic link: {path}")
+        if not stat.S_ISREG(mode):
+            raise BackupError(f"LaunchAgent must be a regular file: {path}")
+        old_bytes = path.read_bytes()
+    except FileNotFoundError:
+        old_bytes = None
+    except OSError as error:
+        raise BackupError(f"Could not read existing LaunchAgent: {error}") from error
     previous = None
     if old_bytes is not None:
         try:
             previous = plistlib.loads(old_bytes)
-        except (ValueError, TypeError) as error:
+        except (ValueError, TypeError, ExpatError) as error:
             raise BackupError(f"Could not read existing LaunchAgent: {error}") from error
-        if not isinstance(previous, dict) or previous.get("Label") != label(app):
+        if not isinstance(previous, dict) or previous.get("Label") != expected["Label"]:
             raise BackupError(f"Refusing to replace a different LaunchAgent: {path}")
     was_loaded = _loaded(label(app))
     if was_loaded and old_bytes is None:
         raise BackupError(f"Loaded LaunchAgent has no plist to recover: {path}. Run stop before starting it again.")
+    return expected, old_bytes, previous, was_loaded
+
+
+def start(app: str, config: AppConfig, launcher: Path, config_path: Path) -> dict[str, object]:
+    expected, old_bytes, previous, was_loaded = preflight(app, config, launcher, config_path)
     if was_loaded and _matches_agent(previous, expected, launcher):
         return status(app, config, launcher, config_path)
+    path = plist_path(app)
     path.parent.mkdir(parents=True, exist_ok=True)
     restricted_directory(Path.home() / "Library/Logs/localbackup")
     staging = Path(tempfile.mkdtemp(dir=path.parent, prefix=f".{label(app)}-"))
