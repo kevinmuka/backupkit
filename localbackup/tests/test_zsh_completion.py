@@ -40,10 +40,15 @@ class ZshCompletionTests(unittest.TestCase):
 from ._api import Command, Option
 from .firefox import APP as FIREFOX
 
-APP = replace(FIREFOX, name="exampleapp", default_subdir="example", commands=(
-    Command("inspect-archive", "Inspect a test archive", lambda settings, args: {},
-            options=(Option("--verbose", "Show details", "bool"),)),
-))
+def archive_sources(settings):
+    return (("seed", settings.output_dir / "seeds", "Seed ", ".snapshot"),)
+
+APP = replace(
+    FIREFOX, name="exampleapp", default_subdir="example", archive_sources=archive_sources,
+    now_options=(Option("--seed", "Seed archive", "archive", archive_kind="seed"),),
+    commands=(Command("inspect-archive", "Inspect a test archive", lambda settings, args: {},
+                      options=(Option("--verbose", "Show details", "bool"),)),),
+)
 ''')
             launcher_script = root / "launcher.py"
             launcher_script.write_text(f'''import sys
@@ -58,10 +63,17 @@ raise SystemExit(cli.main())
             )
             launcher.chmod(0o700)
             config = root / "config.toml"
-            config.write_text(f'[storage]\nroot_dir = "{root / "archives"}"\n[firefox]\nsubdir = "profiles"\n')
+            config.write_text(
+                f'[storage]\nroot_dir = "{root / "archives"}"\n[firefox]\nsubdir = "profiles"\n'
+                '[exampleapp]\nsubdir = "inputs"\n'
+            )
             catalog = root / "archives/profiles"
             catalog.mkdir(parents=True)
             (catalog / "Firefox Profile Fixture.zip").touch()
+            seed_catalog = root / "archives/inputs/seeds"
+            seed_catalog.mkdir(parents=True)
+            (seed_catalog / "Seed Fixture.snapshot").touch()
+            (seed_catalog / "Seed Ignored.zip").touch()
             setup = root / "setup.zsh"
             setup.write_text("source " + shlex.quote(str(ROOT / "completions/zsh/localbackup.zsh")) + '''
 autoload -Uz compinit
@@ -80,6 +92,8 @@ bindkey '^X^K' _test_clear
 print -r -- '__READY__'
 ''')
             restore = f"--config {shlex.quote(str(config))} restore firefox"
+            now = f"--config {shlex.quote(str(config))} now exampleapp"
+            run = f"--config {shlex.quote(str(config))} run exampleapp"
             cases = (
                 ("now --j", "now --j"),
                 ("now --k", "now --k"),
@@ -104,6 +118,8 @@ print -r -- '__READY__'
                 ("inspect-archive firefox --j", "inspect-archive firefox --j"),
                 (f"{restore} --archive Fire", f"{restore} --archive Firefox Profile Fixture.zip"),
                 (f"{restore} --archive=Fire", f"{restore} --archive=Firefox Profile Fixture.zip"),
+                (f"{now} --seed See", f"{now} --seed Seed Fixture.snapshot"),
+                (f"{run} --seed=See", f"{run} --seed=Seed Fixture.snapshot"),
             )
             pid, fd = pty.fork()
             if pid == 0:

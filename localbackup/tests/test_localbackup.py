@@ -165,6 +165,69 @@ APP = App(
         with self.assertRaisesRegex(ValueError, "reserved by localbackup"):
             Option("--json", "Conflicting flag", "bool")
 
+    def test_backup_archive_options_use_the_configured_source(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {"HOME": temporary}):
+            home = Path(temporary)
+            backup = Mock(return_value=[])
+            app = replace(
+                bartender.APP, name="exampleapp", default_subdir="example", backup=backup,
+                now_options=(Option("--seed", "Seed archive", "archive", archive_kind="seed"),),
+                archive_sources=lambda settings: (
+                    ("settings", settings.output_dir, "Settings ", ".zip"),
+                    ("seed", settings.output_dir / "seeds", "Seed ", ".snapshot"),
+                ),
+            )
+            registered = {app.name: app}
+            config_path = home / "config.toml"
+            config_path.write_text(f'[storage]\nroot_dir = "{home / "storage"}"\n[exampleapp]\nsubdir = "inputs"\n')
+            archive = "Seed archive.snapshot"
+            expected = home / "storage/inputs/seeds" / archive
+            command = ["--config", str(config_path)]
+            with (
+                patch.object(apps, "discover", return_value=registered),
+                patch("app.cli.discover", return_value=registered),
+                redirect_stdout(StringIO()) as output,
+            ):
+                for verb in ("now", "run"):
+                    with self.subTest(verb=verb):
+                        code = main([*command, verb, app.name, "--seed", archive,
+                                     "--output-dir", str(home / "one-run"), "--json"])
+                        self.assertEqual(code, 0, output.getvalue())
+                        self.assertEqual(backup.call_args.args[1].seed, expected)
+                elsewhere = home / archive
+                self.assertEqual(main([*command, "now", app.name, "--seed", str(elsewhere), "--json"]), 0)
+                self.assertEqual(backup.call_args.args[1].seed, elsewhere)
+                backup.reset_mock()
+                output.truncate(0)
+                output.seek(0)
+                self.assertEqual(main([*command, "run", app.name, "--seed", f"../{archive}", "--json"]), 1)
+                backup.assert_not_called()
+                self.assertIn("--seed must stay inside", json.loads(output.getvalue())["errors"][0]["message"])
+
+    def test_module_command_reports_unserializable_results_as_json_errors(self):
+        for value, reason in ((Path("test.zip"), "Path"), (float("nan"), "Out of range float")):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as temporary:
+                command = Command("inspect-archive", "Inspect a test archive", Mock(return_value={"value": value}))
+                app = replace(bartender.APP, commands=(command,))
+                registered = {app.name: app}
+                with (
+                    patch.dict(os.environ, {"HOME": temporary}),
+                    patch.object(apps, "discover", return_value=registered),
+                    patch("app.cli.discover", return_value=registered),
+                    redirect_stdout(StringIO()) as output,
+                    redirect_stderr(StringIO()) as stderr,
+                ):
+                    code = main([command.name, app.name, "--json"])
+                self.assertEqual(code, 1)
+                self.assertEqual(stderr.getvalue(), "")
+                report = json.loads(output.getvalue())
+                self.assertFalse(report["ok"])
+                self.assertEqual(report["results"], [])
+                error, = report["errors"]
+                self.assertEqual(error["app"], app.name)
+                self.assertIn(f"{command.name} returned a result that cannot be encoded as JSON", error["message"])
+                self.assertIn(reason, error["message"])
+
     def test_alfred_archives_preserve_restore_layout_and_recent_sqlite_data(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-test-") as temporary:
             home = Path(temporary)

@@ -205,8 +205,10 @@ now_options=(
 
 `path` accepts a directory path, `file` any file path, `archive` a path with
 archive completion, `int` an integer, and `text` a string. For an `archive`
-option on `restore`, the CLI resolves relative names inside the directory
-returned by `archive_sources`. Zsh uses that source's extension and the
+option on `now`, `run`, `restore`, or an extra command, the CLI resolves
+relative names inside the directory returned by `archive_sources`. That
+directory comes from the active TOML, even with a one-run `--output-dir`
+override. Zsh uses the configured archive source's extension and the
 active TOML to suggest files, newest modification time first. The archive
 listing also applies the filename prefix. For modules with one source, the CLI
 uses it automatically. For modules with multiple sources, set `archive_kind`
@@ -311,9 +313,11 @@ declare the same verb with their own callbacks and flags.
 
 The CLI supplies the app's settings, resolves archive options as it does for
 `restore`, and holds the app lock during dispatch. The callback returns a
-JSON serializable dictionary with string keys. The CLI prints its fields in
+JSON serializable dictionary with string keys. Convert values such as `Path`
+objects to strings and use finite numbers. The CLI prints its fields in
 the terminal and wraps them in `{"ok": true, "app": "exampleapp", "result": {...}}`
-with `--json`. Raise `BackupError` on an expected failure. A command that
+with `--json`. An unserializable result produces a JSON error and exit status 1.
+Raise `BackupError` on an expected failure. A command that
 changes user data should require an explicit opt-in flag and validate its
 inputs before writing. Completion reads only the command declaration and
 never runs its callback.

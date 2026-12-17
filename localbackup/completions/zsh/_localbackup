@@ -99,13 +99,7 @@ _localbackup_module_options() {
     case "$fields[5]" in
       path) module_options+=("$flag=[$description]:absolute folder:_localbackup_absolute_path -/") ;;
       file) module_options+=("$flag=[$description]:file:_files") ;;
-      archive)
-        if [[ "$command" == now ]]; then
-          module_options+=("$flag=[$description]:archive:_path_files -o nosort -g '*.zip(.om)'")
-        else
-          module_options+=("$flag=[$description]:archive:_localbackup_configured_archive $command $flag")
-        fi
-        ;;
+      archive) module_options+=("$flag=[$description]:archive:_localbackup_configured_archive $command $flag") ;;
       int) module_options+=("$flag=[$description]:count:") ;;
       text) module_options+=("$flag=[$description]:value:") ;;
       bool) module_options+=("${flag}[$description]") ;;

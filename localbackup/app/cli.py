@@ -124,7 +124,12 @@ def _complete_archive(arguments: list[str]) -> int:
     app_name, flag, *alternate = arguments
     try:
         app = discover()[app_name]
-        options = app.restore_options if verb == "restore" else _extension(app, verb).options
+        if verb == "restore":
+            options = app.restore_options
+        elif verb in ("now", "run"):
+            options = app.now_options
+        else:
+            options = _extension(app, verb).options
         option = next(opt for opt in options if opt.flag == flag and opt.kind == "archive")
         path = _config_path(Path(alternate[0]) if alternate else config.default_path())
         directory, suffix = restore.archive_location(app, config.load(path)[app.name], option)
@@ -210,8 +215,10 @@ def _execute(args: argparse.Namespace, launcher: Path) -> tuple[dict[str, object
                         if args.command == "start":
                             progress.phase("Checking schedule")
                             scheduler.preflight(app, settings[app], launcher, path)
+                        app_args = _backup_args(args, app)
+                        _resolve_archives(apps[app], settings[app], app_args, apps[app].now_options)
                         progress.phase("Creating archives")
-                        archives = apps[app].backup(settings[app], _backup_args(args, app))
+                        archives = apps[app].backup(settings[app], app_args)
                         entry: dict[str, object] = {"app": app, "archives": archives}
                         if args.command == "start":
                             progress.phase("Applying schedule")
@@ -233,6 +240,10 @@ def _execute(args: argparse.Namespace, launcher: Path) -> tuple[dict[str, object
     return {"ok": not errors, "results": results, "errors": errors}, interrupted
 
 
+def _failure(app: str, message: str) -> dict[str, object]:
+    return {"ok": False, "results": [], "errors": [{"app": app, "message": message}]}
+
+
 def main(argv: list[str] | None = None, *, launcher: Path | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv == ["--completion-spec"]:
@@ -241,20 +252,22 @@ def main(argv: list[str] | None = None, *, launcher: Path | None = None) -> int:
     if argv[:1] == ["--completion-archive"]:
         return _complete_archive(argv[1:])
     args = parser().parse_args(argv)
+    app = getattr(args, "app", "localbackup")
     interrupted = False
     try:
         output, interrupted = _execute(args, launcher or Path.home() / ".config/scripts/localbackup")
     except KeyboardInterrupt:
         interrupted = True
-        output = {"ok": False, "results": [], "errors": [
-            {"app": getattr(args, "app", "localbackup"), "message": "Interrupted"},
-        ]}
+        output = _failure(app, "Interrupted")
     except Exception as error:
-        output = {"ok": False, "results": [], "errors": [
-            {"app": getattr(args, "app", "localbackup"), "message": str(error)}
-        ]}
+        output = _failure(app, str(error))
     if getattr(args, "json", False):
-        print(json.dumps(output))
+        try:
+            serialized = json.dumps(output, allow_nan=False)
+        except (TypeError, ValueError, RecursionError) as error:
+            output = _failure(app, f"{args.command} returned a result that cannot be encoded as JSON: {error}")
+            serialized = json.dumps(output)
+        print(serialized)
     else:
         terminal.report(args.command, output, apply=getattr(args, "apply", False))
     if interrupted:
