@@ -1,0 +1,4 @@
+[submodule "macbackup"]
+	path = macbackup
+	url = https://github.com/kevinmuka/macbackup.git
+	branch = main
