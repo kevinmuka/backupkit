@@ -5,6 +5,9 @@ configuration, manual and scheduled backups, archive listing, restore,
 completion, tests, and deployment. Replace the example paths and process name
 with facts verified for the real application. A module cannot infer every
 setting an application uses: first decide what “complete” means for that app.
+Read the [contributor instructions](../AGENTS.md) for development conventions
+and the [user manual](../README.md) for the current CLI. See the
+[technical changelog](CHANGELOG.md) for the history of the contract.
 
 ## 1. Inventory the application
 
@@ -17,8 +20,8 @@ for which the backup and restore were tested. Keep cache and temporary files
 out of the archive unless they are actually needed for recovery.
 
 The example below assumes all recoverable settings are regular files beneath
-`~/Library/Application Support/ExampleApp/`, and that the app is not writing
-them during backup. **That assumption is app-specific.** For live SQLite data,
+`~/Library/Application Support/ExampleApp/`, and requires the app to be closed
+during backup. **That assumption is app-specific.** For live SQLite data,
 use `sqlite_snapshot` from `app.common` to capture committed data,
 including WAL transactions, instead of copying the database file directly.
 For a native export, capture and validate that export instead. Do not use the
@@ -51,11 +54,14 @@ DEFAULT_SOURCE = Path("Library/Application Support/ExampleApp")
 
 
 def _source(settings, override=None):
-    return override or settings.options.get("source") or Path.home() / DEFAULT_SOURCE
+    source = override or settings.options.get("source") or Path.home() / DEFAULT_SOURCE
+    return source.expanduser()
 
 
 def backup(settings, args):
     source = _source(settings, args.source)
+    if process_running("ExampleApp"):
+        raise BackupError("Quit ExampleApp before backing up")
     if not source.is_dir() or source.is_symlink():
         raise BackupError(f"ExampleApp settings folder is unavailable: {source}")
     entries = list(source.rglob("*"))
@@ -67,7 +73,10 @@ def backup(settings, args):
     keep = settings.keep if args.keep is None else args.keep
     if keep < 1:
         raise BackupError("The retention count must be at least 1")
-    directory = restricted_directory(args.output_dir or settings.output_dir)
+    destination = (args.output_dir or settings.output_dir).expanduser()
+    if destination.is_symlink() or destination.resolve().is_relative_to(source.resolve()):
+        raise BackupError("ExampleApp archives must be stored outside the settings folder")
+    directory = restricted_directory(destination)
     output = archive_path(directory, PREFIX, ".zip", datetime.now())
     with tempfile.NamedTemporaryFile(dir=directory, prefix=".exampleapp-", delete=False) as stream:
         pending = Path(stream.name)
@@ -84,6 +93,8 @@ def backup(settings, args):
             for path in entries:
                 archive.write(path, ROOT + "/Settings/" + path.relative_to(source).as_posix())
         validate_zip(pending, ROOT, allow_symlinks=False)
+        if process_running("ExampleApp"):
+            raise BackupError("ExampleApp was opened during backup")
         os.replace(pending, output)
     finally:
         pending.unlink(missing_ok=True)
@@ -349,7 +360,7 @@ with the source. Verify that the preview leaves the destination untouched,
 that `--apply` keeps the previous settings, and that failures leave a usable
 previous copy. Test missing, empty, unreadable, symlinked, and malformed input;
 test while the app is running. The repository's `tests/` contains
-an isolated third-app registration test and examples of synthetic app data.
+an isolated additional-app registration test and examples of synthetic app data.
 Run:
 
 ```sh
@@ -384,7 +395,10 @@ class ExampleAppTests(TestCase):
             settings = AppConfig(
                 root / "archives", 2, Schedule("weekly", "03:30", "monday")
             )
-            with patch.object(Path, "home", return_value=root):
+            with (
+                patch.object(Path, "home", return_value=root),
+                patch.object(exampleapp, "process_running", return_value=False),
+            ):
                 archive = Path(exampleapp.backup(
                     settings, Namespace(source=None, output_dir=None, keep=None)
                 )[0]["path"])
@@ -394,8 +408,7 @@ class ExampleAppTests(TestCase):
                 self.assertFalse(preview["apply"])
                 self.assertEqual((source / "settings.json").read_text(), '{"theme":"new"}')
                 args.apply = True
-                with patch.object(exampleapp, "process_running", return_value=False):
-                    result = exampleapp.restore(settings, args)
+                result = exampleapp.restore(settings, args)
                 self.assertEqual((source / "settings.json").read_text(), '{"theme":"old"}')
                 self.assertEqual(
                     (Path(result["previous_copy"]) / "settings.json").read_text(),
@@ -406,8 +419,10 @@ class ExampleAppTests(TestCase):
 The process check is mocked only for synthetic data. For a real app, confirm
 that the check detects a running process and fails safely if macOS cannot
 report process state. Add cases for damaged ZIPs, missing sources, symlinks,
-wrong app versions, interruption, retention, and any database or native-export
-logic specific to the app.
+wrong app versions, interruption, retention, output paths inside the source
+(including a quoted tilde), and any database or native-export logic specific
+to the app. A process check before and after the copy reduces the risk of
+inconsistent settings but does not establish a snapshot of a running app.
 
 Once its archive and restore have been verified, `localbackup start exampleapp`
 performs one backup and installs its weekly LaunchAgent from the TOML schedule.

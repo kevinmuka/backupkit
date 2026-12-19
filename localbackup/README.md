@@ -10,6 +10,10 @@ scheduling, and CLI modules stay at the package root. The built-in applications
 are `alfred`, `bartender`, and `firefox`. The command discovers application modules by
 filename instead of maintaining an app-name list in the shared code.
 
+This is the current user manual. For development, see the
+[contributor instructions](AGENTS.md), [application module guide](docs/APP_MODULE_GUIDE.md),
+[technical changelog](docs/CHANGELOG.md), and [open work](docs/TODO.md).
+
 ## Requirements and installation
 
 `localbackup` runs on macOS with Python 3.11 or later and uses only the Python
@@ -37,11 +41,13 @@ For Zsh completion, source `completions/zsh/localbackup.zsh` from its absolute
 path in `~/.zshrc` before `compinit`. It can also be sourced in an existing
 interactive shell.
 
-The [dotfiles](https://github.com/kevinmuka/dotfiles) install exposes the same
-command at `~/.config/scripts/localbackup` and loads the completion from the
-pinned BackupKit checkout. Existing LaunchAgents and Alfred workflows use that
-stable launcher path. Initialise the `tools/backupkit` submodule before using
-the updated launcher.
+For a [dotfiles](https://github.com/kevinmuka/dotfiles) installation that uses
+BackupKit, the integration exposes the command at
+`~/.config/scripts/localbackup` and loads completion from the pinned checkout.
+Preserve this stable path for existing dotfiles LaunchAgents and Alfred
+workflows. Initialize the `tools/backupkit` submodule recursively when migrating
+that installation, and check where the installed launcher resolves before
+using it. See [the suite TODO](../TODO.md) for the status of the migration.
 
 A LaunchAgent records the absolute path of the launcher used to start the
 schedule and the absolute Python interpreter path. Use a permanent path for
@@ -76,8 +82,10 @@ plain text, and `NO_COLOR=1` disables colors in a terminal. Use `--json` for
 scripts and Alfred. It prints just the JSON response on stdout and disables
 the progress display, even in an interactive terminal.
 
-Place global `--config` before the command and `--json` after the command or
-app name. Run `localbackup now alfred --help` or the corresponding app help to
+Place global `--config` before the command. For commands requiring an app,
+put `--json` and app-specific flags after the app name; `list` and `init`
+accept `--json` directly, and `status` and `archives` allow omitting the app.
+Run `localbackup now alfred --help` or the corresponding app help to
 see only valid flags. A successful operation exits with status 0, an operation
 failure with 1, an invalid command line with 2, and an interruption with 130.
 For multi-app operations, JSON contains `ok`, `results`, and `errors`. `list`
@@ -122,8 +130,9 @@ reapply that customization before using the refreshed bridge.
 
 The installed bridge calls `~/.config/scripts/localbackup`. If an upgrade
 changes only the CLI behind that launcher, the existing bridge can keep
-using it without an installer refresh. The installer does not start a
-LaunchAgent.
+using it without an installer refresh. Alfred runs the bridge with the macOS
+`/usr/bin/python3`; the bridge selects a Python 3.11 or later interpreter for
+the CLI. The installer does not start a LaunchAgent.
 
 ## Alfred
 
@@ -139,8 +148,10 @@ restore list also shows only preferences ZIPs. The
 Workflow Data ZIP contains its own English README with a manual restore
 procedure. Active SQLite
 databases within Workflow Data are copied through SQLite's backup API. The
-archives are verified before they are published, and 12 new ZIP versions of
-each type are kept by default.
+archives are verified before they are published, and 12 ZIP versions of
+each type are kept by default. The two files are published separately; if
+the backup fails during publication, inspect both archive directories to see
+what completed before retrying.
 
 Alfred must use its local preferences folder for the default source to be
 correct. If preferences live elsewhere, pass `--preferences-source PATH` or
@@ -290,8 +301,11 @@ removes the app's localbackup LaunchAgent and keeps its archives. `stop`
 requires an app name or the explicit target `all`. A bare `status` or
 `archives` shows results for all apps. `status` reports
 whether the agent is loaded, whether its file is installed, and whether it
-matches the current TOML settings. A loaded calendar agent normally waits
-between runs; this does not mean a backup process is active.
+matches the current TOML settings. `matches_config` compares the installed
+plist with the expected configuration, accepting equivalent launcher symlinks.
+An invalid plist has no configuration match; `start` and `stop` refuse to
+replace or remove invalid or foreign plists. A loaded calendar agent normally
+waits between runs; this does not mean a backup process is active.
 
 If a schedule update fails, `start` tries to restore the previous plist and
 reload the agent if it was active. When rollback fails and a separate copy of
@@ -327,7 +341,8 @@ removing a module does not remove a LaunchAgent already installed for it.
 
 `localbackup archives APP` lists files matching the app's configured archive
 directories, filename prefixes, and extensions. Each app's list is ordered by
-file modification time, newest first. Alfred's Restore menu uses the same
+file modification time, newest first. Listing and retention skip symbolic
+links and use the same ordering. Alfred's Restore menu uses the same
 order for preference ZIPs. To preview a restore, replace the example filenames
 below with the names from your archive list or select them with Tab. The
 preview validates the archives and shows the destination.
@@ -466,7 +481,7 @@ UI connected to the versioned bridge.
 
 Keep the [application module guide](docs/APP_MODULE_GUIDE.md), CLI help, TOML
 examples, and Zsh completion in sync when changing the module contract. Test
-with disposable app data and a temporary home; the focused suite is:
+with disposable app data and a temporary home; the localbackup suite is:
 
 ```sh
 python3 -B -m unittest discover -s tests -p 'test_*.py'
