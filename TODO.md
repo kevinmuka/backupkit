@@ -1,10 +1,10 @@
 # Suite TODO
 
-- Integrate BackupKit into the dotfiles as a pinned, recursively initialized
-  submodule. Replace the previous localbackup source and direct macbackup
-  submodule with thin launcher and completion integrations. Preserve existing
-  installed command paths, user configuration, schedules and customized Alfred
-  workflow; check the actual installed revision and both commands.
+**Documented BackupKit version: `0.1.0`.**
+
+See the [suite changelog](CHANGELOG.md) for completed milestones and the
+component TODOs for their own open work.
+
 - Prototype a command that links a recovered local tree into the home directory.
   Start with a Git checkout and then try an equivalent tree recovered from a
   backup. See [macbackup's TODO](https://github.com/kevinmuka/macbackup/blob/main/docs/TODO.md)

@@ -1,5 +1,7 @@
 # localbackup contributor instructions
 
+**Documented localbackup version: `0.1.0`.**
+
 Follow the [BackupKit instructions](../AGENTS.md) for suite-wide conventions.
 The [manual](README.md) describes the user contract, the
 [application module guide](docs/APP_MODULE_GUIDE.md) specifies how to extend it,
@@ -85,3 +87,15 @@ zsh -n completions/zsh/localbackup.zsh
 Run the interactive Zsh tests for completion changes and check Python 3.11
 compatibility. Record the results of any actual app or scheduled recovery
 rehearsal separately from the synthetic tests.
+
+## Versioning and documentation
+
+Apply the [shared versioning conventions](../AGENTS.md#versioning-and-releases).
+
+- Maintain localbackup's independent source version in `app/__init__.py`;
+  `localbackup --version` reads that value.
+- Review and align the version labels in this file,
+  `README.md`, `docs/APP_MODULE_GUIDE.md`, `docs/CHANGELOG.md` and `docs/TODO.md`.
+  The localbackup tests check the source version, launcher, document labels
+  and dated version entry in the changelog.
+- Use `localbackup-vVERSION` for a published localbackup release.

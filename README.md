@@ -1,5 +1,7 @@
 # BackupKit
 
+**Documented BackupKit version: `0.1.0`.**
+
 BackupKit groups tools for backing up and restoring Mac data. Each command
 has its own installation instructions, source and tests.
 
@@ -26,6 +28,23 @@ git submodule update --init --recursive
 
 Follow each tool's own manual for installation, configuration and usage.
 
+## Versions
+
+[`VERSION`](VERSION) records the source version of BackupKit. Each component
+has its own version and release lifecycle. From the suite root, inspect the
+source versions and pinned submodules with:
+
+```sh
+cat VERSION
+./localbackup/bin/localbackup --version
+./macbackup/bin/macbackup --version
+git submodule status --recursive
+```
+
+The Git commit identifies the exact suite contents and its gitlinks identify
+the exact external component revisions. See the [suite changelog](CHANGELOG.md)
+for composition changes, integration milestones and verification history.
+
 ## Integration
 
 A completed local archive can be selected by macbackup under the configured
@@ -33,8 +52,8 @@ remote policy. The two commands can be installed and used independently.
 
 A dotfiles checkout can pin BackupKit as a submodule and expose the component
 launchers and Zsh integrations. Keep those stable command paths when changing
-the underlying checkout. The migration and further integrations are tracked
-in the [suite TODO](TODO.md).
+the underlying checkout. Further integrations are tracked in the
+[suite TODO](TODO.md).
 
 ## Development
 
@@ -46,3 +65,12 @@ instructions before working on it. For localbackup, see the
 manuals, policy guide, changelog and release process live in its
 [standalone repository](https://github.com/kevinmuka/macbackup). BackupKit
 records the tested submodule revision; component releases are independent.
+
+Run the suite-level version check from the BackupKit root:
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_*.py'
+```
+
+The component test suites also check their own version contracts. Follow
+their instructions for application, integration and packaging tests.

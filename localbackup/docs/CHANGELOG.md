@@ -1,5 +1,7 @@
 # localbackup: technical changelog and test record
 
+**Documented localbackup version: `0.1.0`.**
+
 This record preserves significant implementation changes, their rationale,
 compatibility and recovery implications, and verified results. The
 [user manual](../README.md) describes the current CLI and recovery procedure;
@@ -10,7 +12,13 @@ material changes and actual checks here. Keep open implementation work in
 
 ## Release status and provenance
 
-The CLI has declared `0.1.0` since the first imported commit (`4def730`).
+Localbackup has an independent `MAJOR.MINOR.PATCH` source version in
+`app/__init__.py`, also reported by `localbackup --version`. The
+[contributor instructions](../AGENTS.md#versioning-and-documentation) describe
+how to keep it aligned with the documentation and future release tags.
+
+The first imported commit (`4def730`) declared `0.1.0`, which remained the
+source version through the initial version-tracking milestone below.
 As checked on 2026-12-19, BackupKit's published `main` was `7c22f71` and its
 GitHub repository had no tags or releases. The entries below are development
 milestones, dated by Git author dates unless an integration or verification
@@ -19,6 +27,26 @@ dotfiles history into `localbackup/`, preserving their author and committer
 dates. The imported source revisions have new commit IDs. Personal settings
 were excluded from the extraction. The older layout remains relevant when
 reading those commits, but the currently supported layout is in the manual.
+
+## 2026-12-21 — Versioned documentation baseline (0.1.0)
+
+Established an explicit version label in the manual, module guide,
+contributor instructions, changelog and TODO. The CLI keeps its existing
+`0.1.0` source version. A version-alignment test checks the documented version
+against the package version and the launcher's `--version` output. Subsequent
+version changes record the actual version, significant changes, and checks
+in this history. Earlier milestones below retain their original dates and
+commit references; no retrospective version numbers are assigned.
+
+After the common suite versioning conventions were established, the
+alignment test also checks that the changelog has a dated entry for the
+component's source version. The suite-wide version rules live in the parent
+`AGENTS.md`; localbackup keeps its own version and document list.
+
+All 48 localbackup tests passed before and after the additional changelog
+check with Python 3.11.13 and 3.14.0 in disposable homes. The source launcher
+under both interpreters and the installed command reported `0.1.0`; the Zsh
+syntax checks passed.
 
 ## 2026-12-18 — Suite composition (`7c22f71`)
 

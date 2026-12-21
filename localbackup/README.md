@@ -1,5 +1,8 @@
 # localbackup
 
+**Documented localbackup version: `0.1.0`.**
+Check the installed version with `localbackup --version`.
+
 `localbackup` creates local, app-specific archives, restores them, and manages
 optional user LaunchAgents. It does not contact a cloud service. Run
 `macbackup` separately after the archives are ready.
@@ -47,7 +50,7 @@ BackupKit, the integration exposes the command at
 Preserve this stable path for existing dotfiles LaunchAgents and Alfred
 workflows. Initialize the `tools/backupkit` submodule recursively when migrating
 that installation, and check where the installed launcher resolves before
-using it. See [the suite TODO](../TODO.md) for the status of the migration.
+using it. See the [suite changelog](../CHANGELOG.md) for the migration history.
 
 A LaunchAgent records the absolute path of the launcher used to start the
 schedule and the absolute Python interpreter path. Use a permanent path for

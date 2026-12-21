@@ -1,5 +1,7 @@
 # localbackup — open work
 
+**Documented localbackup version: `0.1.0`.**
+
 Recheck these items against the current code and installed components before
 implementation. See the [manual](../README.md) for supported behavior and
 the [technical history](CHANGELOG.md) for completed work and verification.

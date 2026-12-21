@@ -9,6 +9,7 @@ import importlib
 import json
 import os
 import plistlib
+import re
 import sqlite3
 import stat
 import subprocess
@@ -20,7 +21,7 @@ from unittest.mock import Mock, patch
 import warnings
 from zipfile import ZipFile, ZipInfo
 
-from app import apps, archive, config, restore, scheduler
+from app import __version__, apps, archive, config, restore, scheduler
 from app.apps import alfred, bartender, firefox
 from app.apps._api import Command, Option
 from app.common import BackupError, prune
@@ -28,6 +29,25 @@ from app.cli import _backup_args, completion_spec, main, parser
 
 
 class LocalBackupTests(unittest.TestCase):
+    def test_documented_version_matches_launcher(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertRegex(__version__, r"^\d+\.\d+\.\d+$")
+        result = subprocess.run(
+            [sys.executable, str(root / "bin/localbackup"), "--version"],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(result.stdout.strip(), f"localbackup {__version__}")
+        label = f"**Documented localbackup version: `{__version__}`.**"
+        for document in (
+            "README.md", "AGENTS.md", "docs/APP_MODULE_GUIDE.md",
+            "docs/CHANGELOG.md", "docs/TODO.md",
+        ):
+            with self.subTest(document=document):
+                self.assertIn(label, (root / document).read_text().splitlines())
+        changelog = (root / "docs/CHANGELOG.md").read_text()
+        self.assertRegex(changelog, r"(?m)^## \d{4}-\d{2}-\d{2} — .+ \("
+                         + re.escape(__version__) + r"\)$")
+
     def test_new_app_module_registers_cli_config_scheduler_and_completion(self):
         with tempfile.TemporaryDirectory(prefix="localbackup-plugin-") as temporary:
             root = Path(temporary)

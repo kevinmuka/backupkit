@@ -1,5 +1,7 @@
 # Writing an application module
 
+**Documented localbackup version: `0.1.0`.**
+
 This guide builds a complete `exampleapp` module. It covers discovery,
 configuration, manual and scheduled backups, archive listing, restore,
 completion, tests, and deployment. Replace the example paths and process name
